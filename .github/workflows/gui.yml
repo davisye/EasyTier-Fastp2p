@@ -190,7 +190,7 @@ jobs:
           done
           if (( ${#missing[@]} == 0 )); then
             echo 'notarize=true' >> "$GITHUB_OUTPUT"
-          elif [[ "${GITHUB_REPOSITORY,,}" == "easytier/easytier" ]] || (( ${#missing[@]} < 6 )); then
+          elif [[ "$GITHUB_REPOSITORY" == "EasyTier/EasyTier" ]] || (( ${#missing[@]} < 6 )); then
             printf 'Missing macOS signing secret(s): %s\n' "${missing[*]}" >&2
             exit 1
           else

@@ -171,7 +171,8 @@ jobs:
               find "./easytier/third_party/${ARCH_DIR}" -maxdepth 1 -type f \( -name "*.dll" -o -name "*.sys" \) -exec cp {} ./easytier-gui/src-tauri/ \;
           fi
 
-      - name: Validate macOS signing secrets
+      - name: Determine macOS signing mode
+        id: macos_signing
         if: ${{ contains(matrix.GUI_TARGET, 'darwin') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -187,20 +188,27 @@ jobs:
               missing+=("$name")
             fi
           done
-          if (( ${#missing[@]} )); then
+          if (( ${#missing[@]} == 0 )); then
+            echo 'notarize=true' >> "$GITHUB_OUTPUT"
+          elif [[ "${GITHUB_REPOSITORY,,}" == "easytier/easytier" ]] || (( ${#missing[@]} < 6 )); then
             printf 'Missing macOS signing secret(s): %s\n' "${missing[*]}" >&2
             exit 1
+          else
+            echo 'notarize=false' >> "$GITHUB_OUTPUT"
+            echo '::notice::Using ad-hoc macOS signing because this fork has no Apple Developer credentials.'
           fi
 
       - name: Build GUI
-        if: ${{ matrix.GUI_TARGET != '' && (!contains(matrix.GUI_TARGET, 'darwin') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) }}
+        if: ${{ matrix.GUI_TARGET != '' && steps.macos_signing.outputs.notarize != 'true' }}
         uses: tauri-apps/tauri-action@v0
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ contains(matrix.GUI_TARGET, 'darwin') && '-' || '' }}
         with:
           projectPath: ./easytier-gui
           args: --verbose --target ${{ matrix.GUI_TARGET }}
 
       - name: Build GUI (signed and notarized)
-        if: ${{ contains(matrix.GUI_TARGET, 'darwin') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        if: steps.macos_signing.outputs.notarize == 'true'
         timeout-minutes: 60
         uses: tauri-apps/tauri-action@v0
         env:
@@ -215,7 +223,7 @@ jobs:
           args: --verbose --target ${{ matrix.GUI_TARGET }}
 
       - name: Notarize and staple macOS DMG
-        if: ${{ contains(matrix.GUI_TARGET, 'darwin') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        if: steps.macos_signing.outputs.notarize == 'true'
         timeout-minutes: 45
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}

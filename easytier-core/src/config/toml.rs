@@ -1586,6 +1586,7 @@ socketMark = "0"
         flags.enable_quic_proxy = true;
         flags.disable_tcp_hole_punching = true;
         flags.disable_sym_hole_punching = true;
+        flags.enable_paced_udp_hole_punching = false;
         flags.multi_thread = false;
         flags.bind_device = false;
         flags.enable_ipv6 = false;
@@ -1604,6 +1605,7 @@ socketMark = "0"
         assert!(dumped.contains("enable_quic_proxy = true"));
         assert!(dumped.contains("disable_tcp_hole_punching = true"));
         assert!(dumped.contains("disable_sym_hole_punching = true"));
+        assert!(dumped.contains("enable_paced_udp_hole_punching = false"));
         assert!(dumped.contains("multi_thread = false"));
         assert!(dumped.contains("bind_device = false"));
         assert!(dumped.contains("enable_ipv6 = false"));
@@ -1620,6 +1622,7 @@ socketMark = "0"
         assert!(reloaded_flags.enable_quic_proxy);
         assert!(reloaded_flags.disable_tcp_hole_punching);
         assert!(reloaded_flags.disable_sym_hole_punching);
+        assert!(!reloaded_flags.enable_paced_udp_hole_punching);
         assert!(!reloaded_flags.multi_thread);
         assert!(!reloaded_flags.bind_device);
         assert!(!reloaded_flags.enable_ipv6);
@@ -1633,6 +1636,17 @@ socketMark = "0"
             i32::from(CompressionAlgoPb::Zstd)
         );
         assert_eq!(reloaded_flags.socket_mark, Some(0));
+    }
+
+    #[test]
+    fn paced_udp_hole_punching_defaults_on_and_preserves_opt_out() {
+        let defaults = TomlConfigLoader::new_from_str("[flags]\n").unwrap();
+        assert!(defaults.get_flags().enable_paced_udp_hole_punching);
+
+        let config =
+            TomlConfigLoader::new_from_str("[flags]\nenable_paced_udp_hole_punching = false\n")
+                .unwrap();
+        assert!(!config.get_flags().enable_paced_udp_hole_punching);
     }
 
     #[test]

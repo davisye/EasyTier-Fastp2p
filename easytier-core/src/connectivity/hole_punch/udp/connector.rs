@@ -24,7 +24,8 @@ use super::{
     BLACKLIST_TIMEOUT_SEC, UdpBothEasySymPunchClient, UdpHolePunchClientError,
     UdpHolePunchPeerSource, UdpHolePunchRuntime, UdpHolePunchSignaling, UdpHolePunchTransportSink,
     UdpNatType, UdpPunchClientMethod, UdpPunchSocket, UdpPunchTaskInfo, UdpSymToConePunchClient,
-    collect_udp_punch_tasks, punch_cone_to_cone, should_blacklist_signal_error,
+    client::punch_paced_cone_candidates, collect_udp_punch_tasks, punch_cone_to_cone,
+    should_blacklist_signal_error,
 };
 
 #[derive(Clone, Default)]
@@ -255,12 +256,25 @@ where
         Ok(())
     }
 
+    async fn try_paced_candidates(&self, dst_peer_id: PeerId) -> Option<UdpPunchSocket> {
+        let policy = self.peer_source.p2p_policy_flags();
+        if !policy.enable_paced_udp_hole_punching
+            || policy.disable_udp_hole_punching
+            || policy.disable_sym_hole_punching
+        {
+            return None;
+        }
+        let _lock = self.sym_punch_lock.try_lock().ok()?;
+        punch_paced_cone_candidates(self.runtime.clone(), self.signaling.clone(), dst_peer_id).await
+    }
+
     #[tracing::instrument(skip(self))]
     async fn sym_to_cone(self: Arc<Self>, task_info: UdpPunchTaskInfo) -> Result<(), Error> {
         let mut backoff =
             BackOff::new(vec![1000, 1000, 2000, 4000, 4000, 8000, 8000, 16000, 64000]);
         let mut round = 0;
         let mut port_idx = rand::random();
+        let mut try_paced = task_info.my_nat_type.is_hard_sym() && task_info.dst_nat_type.is_cone();
 
         loop {
             backoff.sleep_for_next_backoff().await;
@@ -270,6 +284,13 @@ where
             }
 
             if self.try_cone_before_sym.load(Ordering::Relaxed) {
+                if std::mem::take(&mut try_paced)
+                    && let Some(socket) = self.try_paced_candidates(task_info.dst_peer_id).await
+                    && self.handle_punch_result(Ok(Some(socket)), None, None).await
+                {
+                    break;
+                }
+
                 let ret = punch_cone_to_cone(
                     self.runtime.clone(),
                     self.signaling.clone(),

@@ -6,6 +6,7 @@ use std::{
     },
 };
 
+use futures::{StreamExt, stream};
 use guarden::defer;
 use quanta::Instant;
 use rand::Rng;
@@ -15,6 +16,7 @@ use tokio_util::task::AbortOnDropHandle;
 use crate::{
     config::PeerId,
     connectivity::stun::StunInfoProvider,
+    foundation::time::{Duration, sleep, timeout},
     packet::{HOLE_PUNCH_PACKET_BODY_LEN, new_hole_punch_packet},
     socket::udp::{UdpBindOptions, VirtualUdpSocket},
 };
@@ -39,6 +41,9 @@ const UDP_ARRAY_SIZE_FOR_HARD_SYM: usize = 84;
 const UDP_ARRAY_SIZE_FOR_BOTH_EASY_SYM: usize = 25;
 const DST_PORT_OFFSET: u16 = 20;
 const REMOTE_WAIT_TIME_MS: u64 = 5000;
+const PACED_CONE_CANDIDATES: usize = 4;
+const PACED_CONE_SPACING: Duration = Duration::from_millis(80);
+const PACED_CONE_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub fn apply_peer_easy_sym_port_offset(base_port: u16, peer_is_incremental: bool) -> u16 {
     if peer_is_incremental {
@@ -158,6 +163,61 @@ where
     }
 
     Ok(None)
+}
+
+pub(super) async fn punch_paced_cone_candidates<R, S>(
+    runtime: Arc<R>,
+    signaling: Arc<S>,
+    dst_peer_id: PeerId,
+) -> Option<UdpPunchSocket>
+where
+    R: UdpHolePunchRuntime,
+    S: UdpHolePunchSignaling + 'static,
+{
+    tracing::info!(
+        ?dst_peer_id,
+        candidates = PACED_CONE_CANDIDATES,
+        "paced UDP hole punching started"
+    );
+    let first_connected = timeout(PACED_CONE_TIMEOUT, async {
+        let mut attempts = stream::iter(0..PACED_CONE_CANDIDATES)
+            .map(|index| {
+                let runtime = runtime.clone();
+                let signaling = signaling.clone();
+                async move {
+                    sleep(PACED_CONE_SPACING * index as u32).await;
+                    punch_cone_to_cone(runtime, signaling, dst_peer_id).await
+                }
+            })
+            .buffer_unordered(PACED_CONE_CANDIDATES);
+        while let Some(result) = attempts.next().await {
+            match result {
+                Ok(Some(socket)) => return Some(socket),
+                Ok(None) => {}
+                Err(error) => tracing::debug!(?dst_peer_id, ?error, "paced UDP candidate failed"),
+            }
+        }
+        None
+    })
+    .await;
+
+    match first_connected {
+        Ok(Some(socket)) => {
+            tracing::info!(?dst_peer_id, "paced UDP hole punching found a candidate");
+            Some(socket)
+        }
+        Ok(None) => {
+            tracing::debug!(
+                ?dst_peer_id,
+                "paced UDP hole punching exhausted its candidates"
+            );
+            None
+        }
+        Err(_) => {
+            tracing::debug!(?dst_peer_id, "paced UDP hole punching reached its deadline");
+            None
+        }
+    }
 }
 
 async fn send_from_local<S>(
@@ -686,6 +746,7 @@ mod tests {
         sockets: std::sync::Mutex<Vec<std::sync::Weak<MockSocket>>>,
         drop_syn_packets: usize,
         required_punch_packets: usize,
+        stall_first_connect: bool,
     }
 
     impl MockRuntime {
@@ -697,6 +758,7 @@ mod tests {
                 sockets: std::sync::Mutex::new(Vec::new()),
                 drop_syn_packets: 0,
                 required_punch_packets: 0,
+                stall_first_connect: false,
             }
         }
     }
@@ -724,10 +786,12 @@ mod tests {
             &self,
             socket: Arc<Self::Socket>,
         ) -> anyhow::Result<super::super::UdpResolvedPublicAddr> {
-            assert_eq!(socket.local_addr()?.port(), 10000);
             self.resolve_count.fetch_add(1, Ordering::Relaxed);
             Ok(super::super::UdpResolvedPublicAddr {
-                mapped_addr: SocketAddr::from(([203, 0, 113, 1], 40000)),
+                mapped_addr: SocketAddr::from((
+                    [203, 0, 113, 1],
+                    socket.local_addr()?.port() + 30000,
+                )),
                 port_mapping_lease: None,
             })
         }
@@ -751,6 +815,9 @@ mod tests {
             socket: Arc<Self::Socket>,
             remote: SocketAddr,
         ) -> anyhow::Result<UdpPunchSocket> {
+            if self.stall_first_connect && socket.local_addr()?.port() == 10000 {
+                std::future::pending::<()>().await;
+            }
             let layer = Arc::new(crate::socket::udp::UdpSessionLayer::new(socket));
             let session = layer.connect(remote).await?;
             Ok(UdpPunchSocket::new(session, remote, layer))
@@ -844,6 +911,47 @@ mod tests {
         ));
         assert_eq!(runtime.bind_count.load(Ordering::Relaxed), 0);
         assert_eq!(runtime.resolve_count.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn paced_cone_connects_on_a_later_candidate_and_releases_the_stalled_socket() {
+        let runtime = Arc::new(MockRuntime {
+            stall_first_connect: true,
+            ..MockRuntime::new()
+        });
+        let signaling = Arc::new(RecordingSignaling::new(0));
+
+        let connected = punch_paced_cone_candidates(runtime.clone(), signaling, 2).await;
+
+        assert!(connected.is_some());
+        let socket_count = runtime.bind_count.load(Ordering::Relaxed);
+        assert!((2..=PACED_CONE_CANDIDATES).contains(&socket_count));
+        assert!(runtime.sockets.lock().unwrap()[0].upgrade().is_none());
+    }
+
+    #[tokio::test]
+    async fn paced_cone_releases_unresponsive_sockets_at_its_deadline() {
+        let runtime = Arc::new(MockRuntime {
+            drop_syn_packets: usize::MAX,
+            ..MockRuntime::new()
+        });
+        let signaling = Arc::new(RecordingSignaling::new(0));
+
+        let connected = punch_paced_cone_candidates(runtime.clone(), signaling, 2).await;
+
+        assert!(connected.is_none());
+        assert_eq!(
+            runtime.bind_count.load(Ordering::Relaxed),
+            PACED_CONE_CANDIDATES
+        );
+        let sockets = runtime.sockets.lock().unwrap().clone();
+        timeout(Duration::from_secs(1), async {
+            while sockets.iter().any(|socket| socket.upgrade().is_some()) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

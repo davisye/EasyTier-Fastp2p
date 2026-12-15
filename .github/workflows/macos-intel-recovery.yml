@@ -1,0 +1,96 @@
+name: FastP2P release macOS Intel recovery
+
+on:
+  push:
+    branches: [ci/v2.7.1-fastp2p.1-macos-intel]
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  SOURCE_SHA: d6be04d4c1fbb5f8cbcab060b42d168bdf8d3ff7
+  TARGET: x86_64-apple-darwin
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  core:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Identify release source
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          git rev-parse HEAD
+          echo "GIT_DESC=$(git log -1 --format=%cd.%h --date=format:%Y-%m-%d_%H:%M:%S)" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v5
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49548949029
+          name: easytier-web-dashboard
+          path: easytier-web/frontend/dist/
+      - uses: ./.github/actions/prepare-build
+        with:
+          target: ${{ env.TARGET }}
+          gui: false
+          pnpm: false
+          token: ${{ github.token }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: core-release-x86_64-apple-darwin
+          cache-targets: true
+      - name: Build Core and Web
+        run: |
+          cargo build --locked --release --target "$TARGET" --package easytier-web --features embed
+          mv "target/$TARGET/release/easytier-web" "target/$TARGET/release/easytier-web-embed"
+          cargo build --locked --release --target "$TARGET" --features jemalloc
+          mkdir artifacts
+          for name in easytier-core easytier-cli easytier-web easytier-web-embed; do
+            install -m 0755 "target/$TARGET/release/$name" artifacts/
+          done
+      - uses: actions/upload-artifact@v5
+        with:
+          name: easytier-macos-x86_64
+          path: artifacts/
+          if-no-files-found: error
+
+  gui:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Identify release source
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          git rev-parse HEAD
+          echo "GIT_DESC=$(git log -1 --format=%cd.%h --date=format:%Y-%m-%d_%H:%M:%S)" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/prepare-build
+        with:
+          target: ${{ env.TARGET }}
+          gui: true
+          pnpm: true
+          pnpm-build-filter: easytier-gui...
+          token: ${{ github.token }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: gui-release-x86_64-apple-darwin
+          cache-targets: true
+      - name: Build ad-hoc signed GUI
+        uses: tauri-apps/tauri-action@v0
+        env:
+          APPLE_SIGNING_IDENTITY: '-'
+        with:
+          projectPath: ./easytier-gui
+          args: --verbose --target x86_64-apple-darwin
+      - uses: actions/upload-artifact@v5
+        with:
+          name: easytier-gui-macos-x86_64
+          path: target/x86_64-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error

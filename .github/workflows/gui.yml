@@ -105,7 +105,7 @@ jobs:
             ARTIFACT_NAME: linux-aarch64
 
           - TARGET: x86_64-apple-darwin
-            OS: macos-latest
+            OS: macos-15-intel
             GUI_TARGET: x86_64-apple-darwin
             ARTIFACT_NAME: macos-x86_64
           - TARGET: aarch64-apple-darwin

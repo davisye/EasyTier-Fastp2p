@@ -191,7 +191,7 @@ jobs:
             BSD_VERSION: 13.2
 
           - TARGET: x86_64-apple-darwin
-            OS: macos-latest
+            OS: macos-15-intel
             ARTIFACT_NAME: macos-x86_64
           - TARGET: aarch64-apple-darwin
             OS: macos-latest

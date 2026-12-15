@@ -1,5 +1,9 @@
 # EasyTier
 
+This fork provides an early version of EasyTier with FastP2P's hole-punching algorithm and will be archived once EasyTier adopts the algorithm upstream.
+
+Codex ported the algorithm, and it is provided without any guarantees.
+
 [![Github release](https://img.shields.io/github/v/tag/EasyTier/EasyTier)](https://github.com/EasyTier/EasyTier/releases)
 [![GitHub](https://img.shields.io/github/license/EasyTier/EasyTier)](https://github.com/EasyTier/EasyTier/blob/main/LICENSE)
 [![GitHub last commit](https://img.shields.io/github/last-commit/EasyTier/EasyTier)](https://github.com/EasyTier/EasyTier/commits/main)

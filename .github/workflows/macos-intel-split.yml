@@ -1,0 +1,94 @@
+name: FastP2P 2.7.1-fastp2p.2 macOS Intel parallel recovery
+
+on:
+  push:
+    branches: [ci/v2.7.1-fastp2p.2-macos-intel-split]
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  SOURCE_SHA: 99ba1904c40adf6f72df71385045edf5b6022e13
+  TARGET: x86_64-apple-darwin
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: core
+            runner: macos-15-intel
+          - part: web-embed
+            runner: macos-26-intel
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Identify release source
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          git rev-parse HEAD
+          echo "GIT_DESC=$(git log -1 --format=%cd.%h --date=format:%Y-%m-%d_%H:%M:%S)" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v5
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49584926297
+          name: easytier-web-dashboard
+          path: easytier-web/frontend/dist/
+      - uses: ./.github/actions/prepare-build
+        with:
+          target: ${{ env.TARGET }}
+          gui: false
+          pnpm: false
+          token: ${{ github.token }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: core-release-x86_64-apple-darwin-${{ matrix.part }}
+          cache-targets: true
+      - name: Build Core, CLI, and Web
+        if: matrix.part == 'core'
+        run: |
+          cargo build --locked --release --target "$TARGET" --features jemalloc
+          mkdir artifacts
+          for name in easytier-core easytier-cli easytier-web; do
+            install -m 0755 "target/$TARGET/release/$name" artifacts/
+          done
+      - name: Build embedded Web
+        if: matrix.part == 'web-embed'
+        run: |
+          cargo build --locked --release --target "$TARGET" --package easytier-web --features embed
+          mkdir artifacts
+          install -m 0755 "target/$TARGET/release/easytier-web" artifacts/easytier-web-embed
+      - uses: actions/upload-artifact@v5
+        with:
+          name: macos-intel-part-${{ matrix.part }}
+          path: artifacts/
+          if-no-files-found: error
+
+  assemble:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: macos-intel-part-*
+          path: artifacts/
+          merge-multiple: true
+      - name: Verify Mac Intel binaries
+        run: |
+          for name in easytier-core easytier-cli easytier-web easytier-web-embed; do
+            file -b "artifacts/$name" | grep -E '^Mach-O.*x86_64'
+          done
+      - uses: actions/upload-artifact@v5
+        with:
+          name: easytier-macos-x86_64
+          path: artifacts/
+          if-no-files-found: error

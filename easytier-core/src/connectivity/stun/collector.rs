@@ -58,6 +58,10 @@ impl Default for StunServerConfig {
 pub trait StunInfoProvider: Send + Sync {
     fn get_stun_info(&self) -> StunInfo;
 
+    fn udp_port_preserved_across_egresses(&self) -> bool {
+        false
+    }
+
     async fn get_udp_port_mapping(&self, local_port: u16) -> anyhow::Result<SocketAddr>;
 
     async fn get_tcp_port_mapping(&self, local_port: u16) -> anyhow::Result<SocketAddr>;
@@ -471,6 +475,14 @@ where
                 .or_else(|| tcp_result.as_ref().map(|result| result.max_port() as u32))
                 .unwrap_or(0),
         }
+    }
+
+    fn udp_port_preserved_across_egresses(&self) -> bool {
+        self.udp_nat_test_result
+            .read()
+            .unwrap()
+            .as_ref()
+            .is_some_and(StunNatTypeDetectResult::udp_port_preserved_across_egresses)
     }
 
     async fn get_udp_port_mapping(&self, local_port: u16) -> anyhow::Result<SocketAddr> {

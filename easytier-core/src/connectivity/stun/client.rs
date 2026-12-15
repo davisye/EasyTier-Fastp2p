@@ -547,6 +547,27 @@ impl StunNatTypeDetectResult {
         self.source_addr
     }
 
+    pub(super) fn udp_port_preserved_across_egresses(&self) -> bool {
+        let (StunTransport::Udp, SocketAddr::V4(local)) = (self.transport, self.source_addr) else {
+            return false;
+        };
+        let mut stun_ips = BTreeSet::new();
+        let mut mapped_ips = BTreeSet::new();
+        for response in &self.stun_resps {
+            let (SocketAddr::V4(server), Some(SocketAddr::V4(mapped))) =
+                (response.stun_server_addr, response.mapped_socket_addr)
+            else {
+                continue;
+            };
+            if mapped.port() != local.port() {
+                return false;
+            }
+            stun_ips.insert(*server.ip());
+            mapped_ips.insert(*mapped.ip());
+        }
+        stun_ips.len() >= 2 && mapped_ips.len() >= 2
+    }
+
     pub fn extend_result(&mut self, other: Self) {
         self.stun_resps.extend(other.stun_resps);
     }
@@ -1029,6 +1050,49 @@ mod tests {
         assert_eq!(
             options.purpose,
             crate::socket::udp::UdpSocketPurpose::StunProbe
+        );
+    }
+
+    #[test]
+    fn udp_multi_egress_requires_distinct_observers_and_preserved_port() {
+        let local = "0.0.0.0:45000".parse().unwrap();
+        let sample = |server: &str, mapped: &str| BindRequestResponse {
+            local_addr: local,
+            stun_server_addr: server.parse().unwrap(),
+            recv_from_addr: server.parse().unwrap(),
+            mapped_socket_addr: Some(mapped.parse().unwrap()),
+            changed_socket_addr: None,
+            change_ip: false,
+            change_port: false,
+            real_ip_changed: false,
+            real_port_changed: false,
+            latency_us: 0,
+        };
+        let first = sample("192.0.2.1:3478", "203.0.113.1:45000");
+        let second = sample("192.0.2.2:3478", "203.0.113.2:45000");
+        let has_evidence = |samples| {
+            StunNatTypeDetectResult::new(StunTransport::Udp, local, samples)
+                .udp_port_preserved_across_egresses()
+        };
+
+        assert!(has_evidence(vec![first, second]));
+        assert!(!has_evidence(vec![first]));
+        assert!(!has_evidence(vec![
+            first,
+            sample("192.0.2.1:3479", "203.0.113.2:45000")
+        ]));
+        assert!(!has_evidence(vec![
+            first,
+            sample("192.0.2.2:3478", "203.0.113.1:45000")
+        ]));
+        assert!(!has_evidence(vec![
+            first,
+            second,
+            sample("192.0.2.3:3478", "203.0.113.3:45001")
+        ]));
+        assert!(
+            !StunNatTypeDetectResult::new(StunTransport::Tcp, local, vec![first, second])
+                .udp_port_preserved_across_egresses()
         );
     }
 }

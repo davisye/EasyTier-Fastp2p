@@ -53,11 +53,24 @@ pub fn apply_peer_easy_sym_port_offset(base_port: u16, peer_is_incremental: bool
     }
 }
 
-#[tracing::instrument(skip(runtime, signaling), fields(dst_peer_id), err)]
 pub async fn punch_cone_to_cone<R, S>(
     runtime: Arc<R>,
     signaling: Arc<S>,
     dst_peer_id: PeerId,
+) -> UdpHolePunchClientResult<Option<UdpPunchSocket>>
+where
+    R: UdpHolePunchRuntime,
+    S: UdpHolePunchSignaling + 'static,
+{
+    punch_cone_candidate(runtime, signaling, dst_peer_id, false).await
+}
+
+#[tracing::instrument(skip(runtime, signaling), err)]
+async fn punch_cone_candidate<R, S>(
+    runtime: Arc<R>,
+    signaling: Arc<S>,
+    dst_peer_id: PeerId,
+    require_port_preservation: bool,
 ) -> UdpHolePunchClientResult<Option<UdpPunchSocket>>
 where
     R: UdpHolePunchRuntime,
@@ -105,6 +118,21 @@ where
         .await?;
     let local_mapped_addr = resolved.mapped_addr;
     let _local_port_mapping_lease = resolved.port_mapping_lease;
+
+    if require_port_preservation {
+        let local_port = local_socket
+            .local_addr()
+            .map_err(anyhow::Error::from)?
+            .port();
+        if !local_mapped_addr.is_ipv4() || local_mapped_addr.port() != local_port {
+            tracing::debug!(
+                local_port,
+                ?local_mapped_addr,
+                "UDP candidate port was rewritten"
+            );
+            return Ok(None);
+        }
+    }
 
     tracing::debug!(
         ?local_mapped_addr,
@@ -169,7 +197,8 @@ pub(super) async fn punch_paced_cone_candidates<R, S>(
     runtime: Arc<R>,
     signaling: Arc<S>,
     dst_peer_id: PeerId,
-) -> Option<UdpPunchSocket>
+    require_port_preservation: bool,
+) -> UdpHolePunchClientResult<Option<UdpPunchSocket>>
 where
     R: UdpHolePunchRuntime,
     S: UdpHolePunchSignaling + 'static,
@@ -177,6 +206,7 @@ where
     tracing::info!(
         ?dst_peer_id,
         candidates = PACED_CONE_CANDIDATES,
+        require_port_preservation,
         "paced UDP hole punching started"
     );
     let first_connected = timeout(PACED_CONE_TIMEOUT, async {
@@ -186,36 +216,45 @@ where
                 let signaling = signaling.clone();
                 async move {
                     sleep(PACED_CONE_SPACING * index as u32).await;
-                    punch_cone_to_cone(runtime, signaling, dst_peer_id).await
+                    punch_cone_candidate(runtime, signaling, dst_peer_id, require_port_preservation)
+                        .await
                 }
             })
             .buffer_unordered(PACED_CONE_CANDIDATES);
         while let Some(result) = attempts.next().await {
             match result {
-                Ok(Some(socket)) => return Some(socket),
+                Ok(Some(socket)) => return Ok(Some(socket)),
                 Ok(None) => {}
+                Err(
+                    error @ UdpHolePunchClientError::Signaling(
+                        UdpHolePunchSignalError::InvalidServiceKey,
+                    ),
+                ) => {
+                    return Err(error);
+                }
                 Err(error) => tracing::debug!(?dst_peer_id, ?error, "paced UDP candidate failed"),
             }
         }
-        None
+        Ok(None)
     })
     .await;
 
     match first_connected {
-        Ok(Some(socket)) => {
+        Ok(Ok(Some(socket))) => {
             tracing::info!(?dst_peer_id, "paced UDP hole punching found a candidate");
-            Some(socket)
+            Ok(Some(socket))
         }
-        Ok(None) => {
+        Ok(Ok(None)) => {
             tracing::debug!(
                 ?dst_peer_id,
                 "paced UDP hole punching exhausted its candidates"
             );
-            None
+            Ok(None)
         }
+        Ok(Err(error)) => Err(error),
         Err(_) => {
             tracing::debug!(?dst_peer_id, "paced UDP hole punching reached its deadline");
-            None
+            Ok(None)
         }
     }
 }
@@ -747,6 +786,7 @@ mod tests {
         drop_syn_packets: usize,
         required_punch_packets: usize,
         stall_first_connect: bool,
+        preserve_mapped_port: bool,
     }
 
     impl MockRuntime {
@@ -759,6 +799,7 @@ mod tests {
                 drop_syn_packets: 0,
                 required_punch_packets: 0,
                 stall_first_connect: false,
+                preserve_mapped_port: false,
             }
         }
     }
@@ -787,10 +828,15 @@ mod tests {
             socket: Arc<Self::Socket>,
         ) -> anyhow::Result<super::super::UdpResolvedPublicAddr> {
             self.resolve_count.fetch_add(1, Ordering::Relaxed);
+            let local_port = socket.local_addr()?.port();
             Ok(super::super::UdpResolvedPublicAddr {
                 mapped_addr: SocketAddr::from((
                     [203, 0, 113, 1],
-                    socket.local_addr()?.port() + 30000,
+                    if self.preserve_mapped_port {
+                        local_port
+                    } else {
+                        local_port + 30000
+                    },
                 )),
                 port_mapping_lease: None,
             })
@@ -921,7 +967,9 @@ mod tests {
         });
         let signaling = Arc::new(RecordingSignaling::new(0));
 
-        let connected = punch_paced_cone_candidates(runtime.clone(), signaling, 2).await;
+        let connected = punch_paced_cone_candidates(runtime.clone(), signaling, 2, false)
+            .await
+            .unwrap();
 
         assert!(connected.is_some());
         let socket_count = runtime.bind_count.load(Ordering::Relaxed);
@@ -937,7 +985,9 @@ mod tests {
         });
         let signaling = Arc::new(RecordingSignaling::new(0));
 
-        let connected = punch_paced_cone_candidates(runtime.clone(), signaling, 2).await;
+        let connected = punch_paced_cone_candidates(runtime.clone(), signaling, 2, false)
+            .await
+            .unwrap();
 
         assert!(connected.is_none());
         assert_eq!(
@@ -952,6 +1002,39 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn multi_egress_punch_rechecks_the_candidate_and_can_connect_to_an_old_peer() {
+        for preserve_mapped_port in [true, false] {
+            let runtime = Arc::new(MockRuntime {
+                preserve_mapped_port,
+                ..MockRuntime::new()
+            });
+            let signaling = Arc::new(RecordingSignaling {
+                confirm_transaction_id: false,
+                ..RecordingSignaling::new(0)
+            });
+            let connected = punch_paced_cone_candidates(runtime.clone(), signaling, 2, true)
+                .await
+                .unwrap();
+
+            assert_eq!(connected.is_some(), preserve_mapped_port);
+            if !preserve_mapped_port {
+                assert_eq!(
+                    runtime.resolve_count.load(Ordering::Relaxed),
+                    PACED_CONE_CANDIDATES
+                );
+                assert!(
+                    runtime
+                        .sockets
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .all(|socket| socket.upgrade().is_none())
+                );
+            }
+        }
     }
 
     #[tokio::test]

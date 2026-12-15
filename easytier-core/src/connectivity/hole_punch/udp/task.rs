@@ -22,11 +22,13 @@ pub struct UdpPunchTaskInfo {
     pub dst_peer_id: PeerId,
     pub dst_nat_type: UdpNatType,
     pub my_nat_type: UdpNatType,
+    pub try_multi_egress: bool,
 }
 
 pub fn collect_udp_punch_tasks<I, F>(
     my_peer_id: PeerId,
     my_nat_type: UdpNatType,
+    udp_port_preserved_across_egresses: bool,
     policy: P2pPolicyFlags,
     candidates: I,
     is_blacklisted: F,
@@ -64,13 +66,23 @@ where
                 return None;
             }
 
-            let peer_nat_type = candidate.udp_nat_type.into();
-            if !my_nat_type.can_punch_hole_as_client(
-                peer_nat_type,
-                my_peer_id,
-                peer_id,
-                policy.disable_sym_hole_punching,
-            ) {
+            let peer_nat_type: UdpNatType = candidate.udp_nat_type.into();
+            // FastP2P 2.0.214 gives the port-preserving side the sending role
+            // even when both peers would ordinarily be classified as symmetric.
+            let try_multi_egress = udp_port_preserved_across_egresses
+                && policy.enable_paced_udp_hole_punching
+                && !policy.disable_udp_hole_punching
+                && !policy.disable_sym_hole_punching
+                && my_nat_type.is_sym()
+                && peer_nat_type.is_sym();
+            if !try_multi_egress
+                && !my_nat_type.can_punch_hole_as_client(
+                    peer_nat_type,
+                    my_peer_id,
+                    peer_id,
+                    policy.disable_sym_hole_punching,
+                )
+            {
                 return None;
             }
 
@@ -78,6 +90,7 @@ where
                 dst_peer_id: peer_id,
                 dst_nat_type: peer_nat_type,
                 my_nat_type,
+                try_multi_egress,
             })
         })
         .collect()
@@ -104,9 +117,14 @@ mod tests {
         policy: P2pPolicyFlags,
         candidates: Vec<UdpPunchCandidate>,
     ) -> Vec<UdpPunchTaskInfo> {
-        collect_udp_punch_tasks(my_peer_id, my_nat_type.into(), policy, candidates, |_| {
-            false
-        })
+        collect_udp_punch_tasks(
+            my_peer_id,
+            my_nat_type.into(),
+            false,
+            policy,
+            candidates,
+            |_| false,
+        )
     }
 
     #[test]
@@ -155,12 +173,42 @@ mod tests {
         let tasks = collect_udp_punch_tasks(
             1,
             NatType::PortRestricted.into(),
+            false,
             P2pPolicyFlags::default(),
             vec![direct, candidate(3, NatType::PortRestricted)],
             |peer_id| peer_id == 3,
         );
 
         assert!(tasks.is_empty());
+    }
+
+    #[test]
+    fn a_port_preserving_symmetric_peer_can_initiate_to_another_symmetric_peer() {
+        for (observed, enabled, disable_udp, disable_sym, expected) in [
+            (true, true, false, false, true),
+            (false, true, false, false, false),
+            (true, false, false, false, false),
+            (true, true, true, false, false),
+            (true, true, false, true, false),
+        ] {
+            let tasks = collect_udp_punch_tasks(
+                3,
+                NatType::Symmetric.into(),
+                observed,
+                P2pPolicyFlags {
+                    enable_paced_udp_hole_punching: enabled,
+                    disable_udp_hole_punching: disable_udp,
+                    disable_sym_hole_punching: disable_sym,
+                    ..Default::default()
+                },
+                [candidate(2, NatType::Symmetric)],
+                |_| false,
+            );
+            assert_eq!(
+                tasks.first().map(|task| task.try_multi_egress),
+                expected.then_some(true)
+            );
+        }
     }
 
     #[test]

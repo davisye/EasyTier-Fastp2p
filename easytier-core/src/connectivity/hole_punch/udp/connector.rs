@@ -256,16 +256,29 @@ where
         Ok(())
     }
 
-    async fn try_paced_candidates(&self, dst_peer_id: PeerId) -> Option<UdpPunchSocket> {
+    async fn try_paced_candidates(
+        &self,
+        dst_peer_id: PeerId,
+        require_port_preservation: bool,
+    ) -> Result<Option<UdpPunchSocket>, Error> {
         let policy = self.peer_source.p2p_policy_flags();
         if !policy.enable_paced_udp_hole_punching
             || policy.disable_udp_hole_punching
             || policy.disable_sym_hole_punching
         {
-            return None;
+            return Ok(None);
         }
-        let _lock = self.sym_punch_lock.try_lock().ok()?;
-        punch_paced_cone_candidates(self.runtime.clone(), self.signaling.clone(), dst_peer_id).await
+        let Ok(_lock) = self.sym_punch_lock.try_lock() else {
+            return Ok(None);
+        };
+        let ret = punch_paced_cone_candidates(
+            self.runtime.clone(),
+            self.signaling.clone(),
+            dst_peer_id,
+            require_port_preservation,
+        )
+        .await;
+        self.map_client_result(dst_peer_id, ret)
     }
 
     #[tracing::instrument(skip(self))]
@@ -284,11 +297,15 @@ where
             }
 
             if self.try_cone_before_sym.load(Ordering::Relaxed) {
-                if std::mem::take(&mut try_paced)
-                    && let Some(socket) = self.try_paced_candidates(task_info.dst_peer_id).await
-                    && self.handle_punch_result(Ok(Some(socket)), None, None).await
-                {
-                    break;
+                if std::mem::take(&mut try_paced) {
+                    let ret = self
+                        .try_paced_candidates(task_info.dst_peer_id, false)
+                        .await;
+                    if self.handle_punch_result(ret, None, None).await
+                        || self.should_skip_blacklisted(task_info.dst_peer_id)
+                    {
+                        break;
+                    }
                 }
 
                 let ret = punch_cone_to_cone(
@@ -328,6 +345,38 @@ where
         }
 
         Ok(())
+    }
+
+    async fn run_punch_task(
+        self: Arc<Self>,
+        item: UdpPunchTaskInfo,
+        fallback: UdpPunchClientMethod,
+    ) -> Result<(), Error> {
+        if item.try_multi_egress {
+            let mut backoff = BackOff::new(vec![1000, 2000, 4000, 8000, 16000, 64000]);
+            loop {
+                backoff.sleep_for_next_backoff().await;
+                if self.should_skip_blacklisted(item.dst_peer_id) {
+                    return Ok(());
+                }
+                let ret = self.try_paced_candidates(item.dst_peer_id, true).await;
+                if self.handle_punch_result(ret, None, None).await
+                    || self.should_skip_blacklisted(item.dst_peer_id)
+                {
+                    return Ok(());
+                }
+                if fallback != UdpPunchClientMethod::None {
+                    break;
+                }
+            }
+        }
+
+        match fallback {
+            UdpPunchClientMethod::ConeToCone => self.cone_to_cone(item).await,
+            UdpPunchClientMethod::SymToCone => self.sym_to_cone(item).await,
+            UdpPunchClientMethod::EasySymToEasySym => self.both_easy_sym(item).await,
+            UdpPunchClientMethod::None => Ok(()),
+        }
     }
 
     #[tracing::instrument(skip(self))]
@@ -435,15 +484,20 @@ where
         let my_peer_id = data.peer_source.local_peer_id();
         let policy = data.peer_source.p2p_policy_flags();
         let candidates = data.peer_source.candidates().await;
-        let peers_to_connect =
-            collect_udp_punch_tasks(my_peer_id, my_nat_type, policy, candidates, |peer_id| {
-                data.blacklist.contains(peer_id)
-            });
+        let peers_to_connect = collect_udp_punch_tasks(
+            my_peer_id,
+            my_nat_type,
+            data.stun.udp_port_preserved_across_egresses(),
+            policy,
+            candidates,
+            |peer_id| data.blacklist.contains(peer_id),
+        );
         for task in &peers_to_connect {
             tracing::info!(
                 peer_id = task.dst_peer_id,
                 peer_nat_type = ?task.dst_nat_type,
                 ?my_nat_type,
+                try_multi_egress = task.try_multi_egress,
                 "found peer to do hole punching"
             );
         }
@@ -460,15 +514,18 @@ where
             .peer_source
             .p2p_policy_flags()
             .disable_sym_hole_punching;
-        let punch_method = item
-            .my_nat_type
-            .get_punch_hole_method(item.dst_nat_type, disable_sym_hole_punching);
-        match punch_method {
-            UdpPunchClientMethod::ConeToCone => tokio::spawn(data.cone_to_cone(item)),
-            UdpPunchClientMethod::SymToCone => tokio::spawn(data.sym_to_cone(item)),
-            UdpPunchClientMethod::EasySymToEasySym => tokio::spawn(data.both_easy_sym(item)),
-            _ => unreachable!(),
-        }
+        let fallback = if item.my_nat_type.can_punch_hole_as_client(
+            item.dst_nat_type,
+            data.peer_source.local_peer_id(),
+            item.dst_peer_id,
+            disable_sym_hole_punching,
+        ) {
+            item.my_nat_type
+                .get_punch_hole_method(item.dst_nat_type, disable_sym_hole_punching)
+        } else {
+            UdpPunchClientMethod::None
+        };
+        tokio::spawn(data.run_punch_task(item, fallback))
     }
 
     async fn all_task_done(&self) {

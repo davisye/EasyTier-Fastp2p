@@ -1,5 +1,7 @@
 # EasyTier
 
+本项目在 EasyTier 官方合入 FastP2P 打洞算法前提供先行版本，待上游正式收录该算法后将主动归档。
+
 [![Github release](https://img.shields.io/github/v/tag/EasyTier/EasyTier)](https://github.com/EasyTier/EasyTier/releases)
 [![GitHub](https://img.shields.io/github/license/EasyTier/EasyTier)](https://github.com/EasyTier/EasyTier/blob/main/LICENSE)
 [![GitHub last commit](https://img.shields.io/github/last-commit/EasyTier/EasyTier)](https://github.com/EasyTier/EasyTier/commits/main)

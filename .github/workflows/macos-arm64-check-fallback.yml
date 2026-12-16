@@ -1,0 +1,32 @@
+name: macOS ARM64 check recovery
+
+on:
+  push:
+    branches: [ci/macos-arm64-check-fallback]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: macos-15-intel
+    env:
+      SOURCE_SHA: 0d70091d2fdf5ceaf34a173dbd6f24812ab3ee58
+      TARGET: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Verify source revision
+        run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+      - uses: ./.github/actions/prepare-build
+        with:
+          target: ${{ env.TARGET }}
+          gui: false
+          pnpm: false
+          token: ${{ github.token }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: core-check-${{ env.TARGET }}
+      - name: Check Core and Web
+        run: cargo check --locked --all-targets --target "$TARGET" --features jemalloc

@@ -93,7 +93,8 @@ jobs:
             OS: ubuntu-24.04
             FEATURES: jemalloc
           - TARGET: aarch64-apple-darwin
-            OS: macos-latest
+            # cargo check can cross-compile ARM64 on the Intel macOS runner.
+            OS: macos-26-intel
             FEATURES: jemalloc
           - TARGET: x86_64-pc-windows-msvc
             OS: windows-latest

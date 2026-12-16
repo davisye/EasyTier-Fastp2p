@@ -579,6 +579,15 @@ impl VirtualNic {
 
             config.tun_name(&dev_name);
             config.platform_config(|config| {
+                // Windows ZIPs and GUI installers place Wintun beside the executable.
+                let bundled_wintun = std::env::current_exe()
+                    .ok()
+                    .map(|exe| exe.with_file_name("wintun.dll"))
+                    .filter(|dll| dll.is_file());
+                if let Some(path) = bundled_wintun {
+                    config.wintun_file(path);
+                }
+
                 // Wintun uses the GUID for Windows network profile identity.
                 // Include the name so explicitly shared NICs use the same GUID.
                 config.device_guid(crate::arch::windows::tun_device_guid(&dev_name).as_u128());

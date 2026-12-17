@@ -1,0 +1,65 @@
+name: FastP2P 2.0.218 macOS ARM64 Core with pinned tools
+
+on:
+  push:
+    branches: [ci/fastp2p-2.0.218-macos-arm64-tools]
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  SOURCE_SHA: 88c99a3bf52570c724737f047ca29a1774ab1bbc
+  TARGET: aarch64-apple-darwin
+
+jobs:
+  core:
+    runs-on: macos-26-intel
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Identify release source
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          git rev-parse HEAD
+          echo "GIT_DESC=$(git log -1 --format=%cd.%h --date=format:%Y-%m-%d_%H:%M:%S)" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v5
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49996004128
+          name: easytier-web-dashboard
+          path: easytier-web/frontend/dist/
+      - name: Install pinned protoc
+        timeout-minutes: 8
+        run: |
+          mkdir -p "$RUNNER_TEMP/easytier-protoc" easytier-gui/dist
+          archive="$RUNNER_TEMP/easytier-protoc.zip"
+          curl --fail --location --retry 3 --connect-timeout 15 --max-time 90 \
+            -o "$archive" https://github.com/protocolbuffers/protobuf/releases/download/v35.1/protoc-35.1-osx-x86_64.zip
+          printf '%s  %s\n' 537d73604a344ded6fc94e98e07e529d4fe4a0b09e59905353950fafc2a1f7 "$archive" | shasum -a 256 -c -
+          unzip -q "$archive" -d "$RUNNER_TEMP/easytier-protoc"
+          test "$("$RUNNER_TEMP/easytier-protoc/bin/protoc" --version)" = "libprotoc 35.1"
+          echo "$RUNNER_TEMP/easytier-protoc/bin" >> "$GITHUB_PATH"
+      - name: Install pinned Rust toolchain
+        timeout-minutes: 12
+        run: |
+          rustup toolchain install 1.95 --profile minimal --target "$TARGET" --no-self-update
+          rustc +1.95 --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: core-release-aarch64-apple-darwin
+      - name: Build Core, CLI and Web
+        run: |
+          cargo +1.95 build --locked --release --target "$TARGET" --package easytier-web --features embed
+          mv "target/$TARGET/release/easytier-web" "target/$TARGET/release/easytier-web-embed"
+          cargo +1.95 build --locked --release --target "$TARGET" --features mimalloc
+          mkdir artifacts
+          for name in easytier-core easytier-cli easytier-web easytier-web-embed; do
+            install -m 0755 "target/$TARGET/release/$name" artifacts/
+          done
+      - uses: actions/upload-artifact@v5
+        with:
+          name: easytier-macos-aarch64
+          path: artifacts/
+          if-no-files-found: error

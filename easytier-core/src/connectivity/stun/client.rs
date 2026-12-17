@@ -595,7 +595,12 @@ impl StunNatTypeDetectResult {
         if all_preserved && by_egress.len() >= 2 {
             return Some(UdpPunchHint::PortPreserving);
         }
-        if by_egress.len() >= 2 && !all_preserved {
+        // Conflicting ports on one egress invalidate the port-preservation hint.
+        // Those observations can still diversify the ordinary paced candidates.
+        let has_port_conflict = by_egress.values().any(|mappings| {
+            mappings.first().map(|entry| entry.0) != mappings.last().map(|entry| entry.0)
+        });
+        if by_egress.len() >= 2 && !all_preserved && !has_port_conflict {
             for (&ip, mappings) in &by_egress {
                 let &(port, server) = mappings.first()?;
                 // Two independent observers must agree about this egress.
@@ -1176,6 +1181,11 @@ mod tests {
         let contradictory = ("192.0.2.1:3478", "203.0.113.1:45001");
         assert_eq!(
             udp_mapping_samples(&[first, second, rewritten, contradictory]).udp_punch_hint(),
+            None
+        );
+        let divergent = ("192.0.2.4:3478", "203.0.113.2:45003");
+        assert_eq!(
+            udp_mapping_samples(&[first, second, rewritten, divergent]).udp_punch_hint(),
             None
         );
     }

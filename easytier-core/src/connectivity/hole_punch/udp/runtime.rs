@@ -335,6 +335,14 @@ pub trait UdpHolePunchRuntime: Send + Sync + 'static {
         socket: Arc<Self::Socket>,
     ) -> anyhow::Result<UdpResolvedPublicAddr>;
 
+    async fn resolve_udp_public_addr_at(
+        &self,
+        _socket: Arc<Self::Socket>,
+        _server: SocketAddr,
+    ) -> anyhow::Result<UdpResolvedPublicAddr> {
+        anyhow::bail!("choosing a STUN observer is unsupported")
+    }
+
     async fn create_listener(
         &self,
         prefer_port_mapping: bool,

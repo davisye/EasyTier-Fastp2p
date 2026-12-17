@@ -1,7 +1,7 @@
 //! Portable STUN clients and NAT classification.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::Arc,
     time::Duration,
@@ -392,6 +392,28 @@ pub enum StunTransport {
     Tcp,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UdpPunchHint {
+    PortPreserving,
+    PortPreservingEgress {
+        ip: Ipv4Addr,
+        server: SocketAddr,
+    },
+    SeparatedMappings {
+        ip: Ipv4Addr,
+        servers: [SocketAddr; 2],
+    },
+}
+
+impl UdpPunchHint {
+    pub(crate) fn preserves_port(self) -> bool {
+        matches!(
+            self,
+            Self::PortPreserving | Self::PortPreservingEgress { .. }
+        )
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct StunNatTypeDetectResult {
     transport: StunTransport,
@@ -547,25 +569,58 @@ impl StunNatTypeDetectResult {
         self.source_addr
     }
 
-    pub(super) fn udp_port_preserved_across_egresses(&self) -> bool {
+    pub(super) fn udp_punch_hint(&self) -> Option<UdpPunchHint> {
         let (StunTransport::Udp, SocketAddr::V4(local)) = (self.transport, self.source_addr) else {
-            return false;
+            return None;
         };
-        let mut stun_ips = BTreeSet::new();
-        let mut mapped_ips = BTreeSet::new();
+        let mut by_egress = BTreeMap::new();
+        let mut observers = BTreeSet::new();
+        let mut all_preserved = true;
         for response in &self.stun_resps {
             let (SocketAddr::V4(server), Some(SocketAddr::V4(mapped))) =
                 (response.stun_server_addr, response.mapped_socket_addr)
             else {
                 continue;
             };
-            if mapped.port() != local.port() {
-                return false;
-            }
-            stun_ips.insert(*server.ip());
-            mapped_ips.insert(*mapped.ip());
+            observers.insert(*server.ip());
+            all_preserved &= mapped.port() == local.port();
+            by_egress
+                .entry(*mapped.ip())
+                .or_insert_with(BTreeSet::new)
+                .insert((mapped.port(), SocketAddr::V4(server)));
         }
-        stun_ips.len() >= 2 && mapped_ips.len() >= 2
+        if observers.len() < 2 {
+            return None;
+        }
+        if all_preserved && by_egress.len() >= 2 {
+            return Some(UdpPunchHint::PortPreserving);
+        }
+        if by_egress.len() >= 2 && !all_preserved {
+            for (&ip, mappings) in &by_egress {
+                let &(port, server) = mappings.first()?;
+                // Two independent observers must agree about this egress.
+                if port == local.port()
+                    && mappings.iter().all(|&(port, _)| port == local.port())
+                    && mappings.iter().any(|&(_, other)| other.ip() != server.ip())
+                {
+                    return Some(UdpPunchHint::PortPreservingEgress { ip, server });
+                }
+            }
+        }
+        // Choose measured destinations well apart on one egress. A sparse STUN
+        // sample can suggest separate ranges but cannot establish their bounds.
+        const MIN_PORT_SEPARATION: u16 = 2048;
+        for (&ip, mappings) in &by_egress {
+            let &(low, first) = mappings.first()?;
+            let &(high, second) = mappings.last()?;
+            if high - low >= MIN_PORT_SEPARATION && first.ip() != second.ip() {
+                return Some(UdpPunchHint::SeparatedMappings {
+                    ip,
+                    servers: [first, second],
+                });
+            }
+        }
+        None
     }
 
     pub fn extend_result(&mut self, other: Self) {
@@ -1053,46 +1108,96 @@ mod tests {
         );
     }
 
+    fn udp_mapping_samples(samples: &[(&str, &str)]) -> StunNatTypeDetectResult {
+        let local = "0.0.0.0:45000".parse().unwrap();
+        let responses = samples
+            .iter()
+            .map(|(server, mapped)| BindRequestResponse {
+                local_addr: local,
+                stun_server_addr: server.parse().unwrap(),
+                recv_from_addr: server.parse().unwrap(),
+                mapped_socket_addr: Some(mapped.parse().unwrap()),
+                changed_socket_addr: None,
+                change_ip: false,
+                change_port: false,
+                real_ip_changed: false,
+                real_port_changed: false,
+                latency_us: 0,
+            })
+            .collect();
+        StunNatTypeDetectResult::new(StunTransport::Udp, local, responses)
+    }
+
     #[test]
     fn udp_multi_egress_requires_distinct_observers_and_preserved_port() {
-        let local = "0.0.0.0:45000".parse().unwrap();
-        let sample = |server: &str, mapped: &str| BindRequestResponse {
-            local_addr: local,
-            stun_server_addr: server.parse().unwrap(),
-            recv_from_addr: server.parse().unwrap(),
-            mapped_socket_addr: Some(mapped.parse().unwrap()),
-            changed_socket_addr: None,
-            change_ip: false,
-            change_port: false,
-            real_ip_changed: false,
-            real_port_changed: false,
-            latency_us: 0,
-        };
-        let first = sample("192.0.2.1:3478", "203.0.113.1:45000");
-        let second = sample("192.0.2.2:3478", "203.0.113.2:45000");
-        let has_evidence = |samples| {
-            StunNatTypeDetectResult::new(StunTransport::Udp, local, samples)
-                .udp_port_preserved_across_egresses()
-        };
+        let first = ("192.0.2.1:3478", "203.0.113.1:45000");
+        let second = ("192.0.2.2:3478", "203.0.113.2:45000");
+        assert_eq!(
+            udp_mapping_samples(&[first, second]).udp_punch_hint(),
+            Some(UdpPunchHint::PortPreserving)
+        );
+        assert_eq!(udp_mapping_samples(&[first]).udp_punch_hint(), None);
+        assert_eq!(
+            udp_mapping_samples(&[first, ("192.0.2.1:3479", "203.0.113.2:45000"),])
+                .udp_punch_hint(),
+            None
+        );
+        assert_eq!(
+            udp_mapping_samples(&[first, ("192.0.2.2:3478", "203.0.113.1:45000"),])
+                .udp_punch_hint(),
+            None
+        );
+        assert_eq!(
+            udp_mapping_samples(&[first, second, ("192.0.2.3:3478", "203.0.113.3:45001"),])
+                .udp_punch_hint(),
+            None
+        );
+        let mut tcp = udp_mapping_samples(&[first, second]);
+        tcp.transport = StunTransport::Tcp;
+        assert_eq!(tcp.udp_punch_hint(), None);
+    }
 
-        assert!(has_evidence(vec![first, second]));
-        assert!(!has_evidence(vec![first]));
-        assert!(!has_evidence(vec![
-            first,
-            sample("192.0.2.1:3479", "203.0.113.2:45000")
-        ]));
-        assert!(!has_evidence(vec![
-            first,
-            sample("192.0.2.2:3478", "203.0.113.1:45000")
-        ]));
-        assert!(!has_evidence(vec![
-            first,
-            second,
-            sample("192.0.2.3:3478", "203.0.113.3:45001")
-        ]));
-        assert!(
-            !StunNatTypeDetectResult::new(StunTransport::Tcp, local, vec![first, second])
-                .udp_port_preserved_across_egresses()
+    #[test]
+    fn hybrid_egress_requires_corroborated_port_preservation() {
+        let first = ("192.0.2.1:3478", "203.0.113.1:45000");
+        let second = ("192.0.2.2:3478", "203.0.113.1:45000");
+        let rewritten = ("192.0.2.3:3478", "203.0.113.2:45001");
+        assert_eq!(
+            udp_mapping_samples(&[first, rewritten, second]).udp_punch_hint(),
+            Some(UdpPunchHint::PortPreservingEgress {
+                ip: "203.0.113.1".parse().unwrap(),
+                server: first.0.parse().unwrap(),
+            })
+        );
+        assert_eq!(
+            udp_mapping_samples(&[first, first, rewritten]).udp_punch_hint(),
+            None
+        );
+        let contradictory = ("192.0.2.1:3478", "203.0.113.1:45001");
+        assert_eq!(
+            udp_mapping_samples(&[first, second, rewritten, contradictory]).udp_punch_hint(),
+            None
+        );
+    }
+
+    #[test]
+    fn separated_udp_mappings_keep_the_observers_for_one_egress() {
+        let low = ("192.0.2.1:3478", "203.0.113.1:13000");
+        let high = ("192.0.2.2:3478", "203.0.113.1:50000");
+        assert_eq!(
+            udp_mapping_samples(&[high, low]).udp_punch_hint(),
+            Some(UdpPunchHint::SeparatedMappings {
+                ip: "203.0.113.1".parse().unwrap(),
+                servers: [low.0.parse().unwrap(), high.0.parse().unwrap()],
+            })
+        );
+        assert_eq!(
+            udp_mapping_samples(&[low, (high.0, "203.0.113.2:50000")]).udp_punch_hint(),
+            None
+        );
+        assert_eq!(
+            udp_mapping_samples(&[low, (high.0, "203.0.113.1:13025")]).udp_punch_hint(),
+            None
         );
     }
 }

@@ -4,6 +4,6 @@ mod responder;
 
 pub use client::{
     StunDnsRuntime, StunNatTypeDetectResult, StunSocketRuntime, TcpNatTypeDetector,
-    UdpNatTypeDetector,
+    UdpNatTypeDetector, UdpPunchHint,
 };
 pub use collector::{StunInfoCollector, StunInfoProvider, StunServerConfig, StunSocketMapper};

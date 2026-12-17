@@ -13,7 +13,7 @@ use tokio::{
 
 use crate::{
     config::PeerId,
-    connectivity::stun::StunInfoProvider,
+    connectivity::stun::{StunInfoProvider, UdpPunchHint},
     foundation::task::{ExternalTaskSignal, PeerTaskLauncher, PeerTaskManager},
     proto::common::NatType,
 };
@@ -259,7 +259,7 @@ where
     async fn try_paced_candidates(
         &self,
         dst_peer_id: PeerId,
-        require_port_preservation: bool,
+        hint: Option<UdpPunchHint>,
     ) -> Result<Option<UdpPunchSocket>, Error> {
         let policy = self.peer_source.p2p_policy_flags();
         if !policy.enable_paced_udp_hole_punching
@@ -275,7 +275,7 @@ where
             self.runtime.clone(),
             self.signaling.clone(),
             dst_peer_id,
-            require_port_preservation,
+            hint,
         )
         .await;
         self.map_client_result(dst_peer_id, ret)
@@ -298,9 +298,11 @@ where
 
             if self.try_cone_before_sym.load(Ordering::Relaxed) {
                 if std::mem::take(&mut try_paced) {
-                    let ret = self
-                        .try_paced_candidates(task_info.dst_peer_id, false)
-                        .await;
+                    let hint = self
+                        .stun
+                        .udp_punch_hint()
+                        .filter(|hint| matches!(hint, UdpPunchHint::SeparatedMappings { .. }));
+                    let ret = self.try_paced_candidates(task_info.dst_peer_id, hint).await;
                     if self.handle_punch_result(ret, None, None).await
                         || self.should_skip_blacklisted(task_info.dst_peer_id)
                     {
@@ -359,7 +361,16 @@ where
                 if self.should_skip_blacklisted(item.dst_peer_id) {
                     return Ok(());
                 }
-                let ret = self.try_paced_candidates(item.dst_peer_id, true).await;
+                let Some(hint) = self
+                    .stun
+                    .udp_punch_hint()
+                    .filter(|hint| hint.preserves_port())
+                else {
+                    break;
+                };
+                let ret = self
+                    .try_paced_candidates(item.dst_peer_id, Some(hint))
+                    .await;
                 if self.handle_punch_result(ret, None, None).await
                     || self.should_skip_blacklisted(item.dst_peer_id)
                 {
@@ -487,7 +498,9 @@ where
         let peers_to_connect = collect_udp_punch_tasks(
             my_peer_id,
             my_nat_type,
-            data.stun.udp_port_preserved_across_egresses(),
+            data.stun
+                .udp_punch_hint()
+                .is_some_and(UdpPunchHint::preserves_port),
             policy,
             candidates,
             |peer_id| data.blacklist.contains(peer_id),

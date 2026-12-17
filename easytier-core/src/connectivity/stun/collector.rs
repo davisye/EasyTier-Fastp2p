@@ -29,7 +29,7 @@ use crate::{
 
 use super::client::{
     HostResolverIter, StunDnsRuntime, StunNatTypeDetectResult, StunSocketRuntime,
-    TcpNatTypeDetector, UdpNatTypeDetector, stun_udp_bind_options, tcp_bind_request,
+    TcpNatTypeDetector, UdpNatTypeDetector, UdpPunchHint, stun_udp_bind_options, tcp_bind_request,
     udp_bind_request,
 };
 
@@ -62,6 +62,11 @@ pub trait StunInfoProvider: Send + Sync {
         false
     }
 
+    fn udp_punch_hint(&self) -> Option<UdpPunchHint> {
+        self.udp_port_preserved_across_egresses()
+            .then_some(UdpPunchHint::PortPreserving)
+    }
+
     async fn get_udp_port_mapping(&self, local_port: u16) -> anyhow::Result<SocketAddr>;
 
     async fn get_tcp_port_mapping(&self, local_port: u16) -> anyhow::Result<SocketAddr>;
@@ -76,6 +81,14 @@ where
     S: VirtualUdpSocket,
 {
     async fn get_udp_port_mapping_with_socket(&self, socket: Arc<S>) -> anyhow::Result<SocketAddr>;
+
+    async fn get_udp_port_mapping_at(
+        &self,
+        _socket: Arc<S>,
+        _server: SocketAddr,
+    ) -> anyhow::Result<SocketAddr> {
+        anyhow::bail!("choosing a STUN observer is unsupported")
+    }
 }
 
 pub struct StunInfoCollector<R, D: ?Sized>
@@ -478,11 +491,15 @@ where
     }
 
     fn udp_port_preserved_across_egresses(&self) -> bool {
+        self.udp_punch_hint() == Some(UdpPunchHint::PortPreserving)
+    }
+
+    fn udp_punch_hint(&self) -> Option<UdpPunchHint> {
         self.udp_nat_test_result
             .read()
             .unwrap()
             .as_ref()
-            .is_some_and(StunNatTypeDetectResult::udp_port_preserved_across_egresses)
+            .and_then(StunNatTypeDetectResult::udp_punch_hint)
     }
 
     async fn get_udp_port_mapping(&self, local_port: u16) -> anyhow::Result<SocketAddr> {
@@ -555,6 +572,29 @@ where
     R: StunSocketRuntime,
     D: StunDnsRuntime + ?Sized,
 {
+    async fn get_udp_port_mapping_at(
+        &self,
+        socket: Arc<<R as VirtualUdpSocketFactory>::Socket>,
+        server: SocketAddr,
+    ) -> anyhow::Result<SocketAddr> {
+        let known = self
+            .udp_nat_test_result
+            .read()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|result| {
+                result
+                    .stun_resps
+                    .iter()
+                    .any(|response| response.stun_server_addr == server)
+            });
+        anyhow::ensure!(known, "UDP STUN observer is no longer available");
+        udp_bind_request(socket, server)
+            .await?
+            .mapped_socket_addr
+            .ok_or_else(|| anyhow::anyhow!("no UDP STUN mapping found"))
+    }
+
     async fn get_udp_port_mapping_with_socket(
         &self,
         socket: Arc<<R as VirtualUdpSocketFactory>::Socket>,

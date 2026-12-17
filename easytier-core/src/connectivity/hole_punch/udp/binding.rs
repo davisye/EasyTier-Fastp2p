@@ -41,6 +41,7 @@ async fn resolve_public_addr_with_policy<S>(
     socket: Arc<S>,
     local_listener: &url::Url,
     disable_upnp: bool,
+    stun_server: Option<SocketAddr>,
 ) -> anyhow::Result<UdpResolvedPublicAddr>
 where
     S: VirtualUdpSocket + 'static,
@@ -63,10 +64,11 @@ where
         None
     };
 
-    let mapped_addr = stun
-        .get_udp_port_mapping_with_socket(socket)
-        .await
-        .with_context(|| format!("resolve udp public addr for {local_listener}"))?;
+    let mapped_addr = match stun_server {
+        Some(server) => stun.get_udp_port_mapping_at(socket, server).await,
+        None => stun.get_udp_port_mapping_with_socket(socket).await,
+    }
+    .with_context(|| format!("resolve udp public addr for {local_listener}"))?;
     if let Some(lease) = &port_mapping_lease {
         lease.public_addr_resolved(mapped_addr);
     } else {
@@ -322,7 +324,7 @@ where
         let socket = self.host.bind_udp(bind).await?;
         let local_port = socket.local_addr()?.port();
         let resolved = if resolve_public_addr {
-            self.resolve_public_addr(socket.clone()).await?
+            self.resolve_public_addr(socket.clone(), None).await?
         } else {
             UdpResolvedPublicAddr {
                 mapped_addr: SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, local_port)),
@@ -350,6 +352,7 @@ where
     async fn resolve_public_addr(
         &self,
         socket: Arc<HostUdpSocket<H>>,
+        stun_server: Option<SocketAddr>,
     ) -> anyhow::Result<UdpResolvedPublicAddr> {
         let local_port = socket.local_addr()?.port();
         let local_listener: url::Url = format!("udp://0.0.0.0:{local_port}").parse()?;
@@ -360,6 +363,7 @@ where
             socket,
             &local_listener,
             self.peer_source.p2p_policy_flags().disable_upnp,
+            stun_server,
         )
         .await
     }
@@ -420,7 +424,15 @@ where
         &self,
         socket: Arc<Self::Socket>,
     ) -> anyhow::Result<UdpResolvedPublicAddr> {
-        self.resolve_public_addr(socket).await
+        self.resolve_public_addr(socket, None).await
+    }
+
+    async fn resolve_udp_public_addr_at(
+        &self,
+        socket: Arc<Self::Socket>,
+        server: SocketAddr,
+    ) -> anyhow::Result<UdpResolvedPublicAddr> {
+        self.resolve_public_addr(socket, Some(server)).await
     }
 
     async fn create_listener(
@@ -665,6 +677,7 @@ mod tests {
             socket(),
             &listener_url(),
             false,
+            None,
         )
         .await
         .unwrap();
@@ -688,6 +701,7 @@ mod tests {
             socket(),
             &listener_url(),
             false,
+            None,
         )
         .await;
 
@@ -717,6 +731,7 @@ mod tests {
             socket(),
             &listener_url(),
             true,
+            None,
         )
         .await
         .unwrap();
@@ -730,6 +745,7 @@ mod tests {
             socket(),
             &listener_url(),
             false,
+            None,
         )
         .await
         .unwrap();
@@ -751,6 +767,7 @@ mod tests {
             socket(),
             &listener_url(),
             false,
+            None,
         )
         .await
         .unwrap();

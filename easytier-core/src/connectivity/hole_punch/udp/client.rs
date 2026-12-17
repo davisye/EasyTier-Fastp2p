@@ -15,7 +15,7 @@ use tokio_util::task::AbortOnDropHandle;
 
 use crate::{
     config::PeerId,
-    connectivity::stun::StunInfoProvider,
+    connectivity::stun::{StunInfoProvider, UdpPunchHint},
     foundation::time::{Duration, sleep, timeout},
     packet::{HOLE_PUNCH_PACKET_BODY_LEN, new_hole_punch_packet},
     socket::udp::{UdpBindOptions, VirtualUdpSocket},
@@ -62,7 +62,7 @@ where
     R: UdpHolePunchRuntime,
     S: UdpHolePunchSignaling + 'static,
 {
-    punch_cone_candidate(runtime, signaling, dst_peer_id, false).await
+    punch_cone_candidate(runtime, signaling, dst_peer_id, None, 0).await
 }
 
 #[tracing::instrument(skip(runtime, signaling), err)]
@@ -70,7 +70,8 @@ async fn punch_cone_candidate<R, S>(
     runtime: Arc<R>,
     signaling: Arc<S>,
     dst_peer_id: PeerId,
-    require_port_preservation: bool,
+    hint: Option<UdpPunchHint>,
+    candidate_index: usize,
 ) -> UdpHolePunchClientResult<Option<UdpPunchSocket>>
 where
     R: UdpHolePunchRuntime,
@@ -113,13 +114,37 @@ where
         ),
     )
     .await?;
-    let resolved = runtime
-        .resolve_udp_public_addr(local_socket.clone())
-        .await?;
+    let (expected_egress, observer) = match hint {
+        Some(UdpPunchHint::PortPreservingEgress { ip, server }) => (Some(ip), Some(server)),
+        Some(UdpPunchHint::SeparatedMappings { ip, servers }) => {
+            (Some(ip), Some(servers[candidate_index % servers.len()]))
+        }
+        _ => (None, None),
+    };
+    let resolved = match observer {
+        Some(server) => {
+            runtime
+                .resolve_udp_public_addr_at(local_socket.clone(), server)
+                .await?
+        }
+        None => {
+            runtime
+                .resolve_udp_public_addr(local_socket.clone())
+                .await?
+        }
+    };
     let local_mapped_addr = resolved.mapped_addr;
     let _local_port_mapping_lease = resolved.port_mapping_lease;
 
-    if require_port_preservation {
+    if expected_egress.is_some_and(|ip| local_mapped_addr.ip() != IpAddr::V4(ip)) {
+        tracing::debug!(
+            ?expected_egress,
+            ?local_mapped_addr,
+            "UDP candidate changed egress"
+        );
+        return Ok(None);
+    }
+    if hint.is_some_and(UdpPunchHint::preserves_port) {
         let local_port = local_socket
             .local_addr()
             .map_err(anyhow::Error::from)?
@@ -197,7 +222,7 @@ pub(super) async fn punch_paced_cone_candidates<R, S>(
     runtime: Arc<R>,
     signaling: Arc<S>,
     dst_peer_id: PeerId,
-    require_port_preservation: bool,
+    hint: Option<UdpPunchHint>,
 ) -> UdpHolePunchClientResult<Option<UdpPunchSocket>>
 where
     R: UdpHolePunchRuntime,
@@ -206,7 +231,7 @@ where
     tracing::info!(
         ?dst_peer_id,
         candidates = PACED_CONE_CANDIDATES,
-        require_port_preservation,
+        ?hint,
         "paced UDP hole punching started"
     );
     let first_connected = timeout(PACED_CONE_TIMEOUT, async {
@@ -216,8 +241,7 @@ where
                 let signaling = signaling.clone();
                 async move {
                     sleep(PACED_CONE_SPACING * index as u32).await;
-                    punch_cone_candidate(runtime, signaling, dst_peer_id, require_port_preservation)
-                        .await
+                    punch_cone_candidate(runtime, signaling, dst_peer_id, hint, index).await
                 }
             })
             .buffer_unordered(PACED_CONE_CANDIDATES);
@@ -782,6 +806,7 @@ mod tests {
         bind_count: AtomicUsize,
         resolve_count: AtomicUsize,
         bind_options: tokio::sync::Mutex<Vec<UdpBindOptions>>,
+        observers: std::sync::Mutex<Vec<SocketAddr>>,
         sockets: std::sync::Mutex<Vec<std::sync::Weak<MockSocket>>>,
         drop_syn_packets: usize,
         required_punch_packets: usize,
@@ -795,6 +820,7 @@ mod tests {
                 bind_count: AtomicUsize::new(0),
                 resolve_count: AtomicUsize::new(0),
                 bind_options: tokio::sync::Mutex::new(Vec::new()),
+                observers: std::sync::Mutex::new(Vec::new()),
                 sockets: std::sync::Mutex::new(Vec::new()),
                 drop_syn_packets: 0,
                 required_punch_packets: 0,
@@ -840,6 +866,15 @@ mod tests {
                 )),
                 port_mapping_lease: None,
             })
+        }
+
+        async fn resolve_udp_public_addr_at(
+            &self,
+            socket: Arc<Self::Socket>,
+            server: SocketAddr,
+        ) -> anyhow::Result<super::super::UdpResolvedPublicAddr> {
+            self.observers.lock().unwrap().push(server);
+            self.resolve_udp_public_addr(socket).await
         }
 
         async fn create_listener(
@@ -967,7 +1002,7 @@ mod tests {
         });
         let signaling = Arc::new(RecordingSignaling::new(0));
 
-        let connected = punch_paced_cone_candidates(runtime.clone(), signaling, 2, false)
+        let connected = punch_paced_cone_candidates(runtime.clone(), signaling, 2, None)
             .await
             .unwrap();
 
@@ -985,7 +1020,7 @@ mod tests {
         });
         let signaling = Arc::new(RecordingSignaling::new(0));
 
-        let connected = punch_paced_cone_candidates(runtime.clone(), signaling, 2, false)
+        let connected = punch_paced_cone_candidates(runtime.clone(), signaling, 2, None)
             .await
             .unwrap();
 
@@ -1015,9 +1050,14 @@ mod tests {
                 confirm_transaction_id: false,
                 ..RecordingSignaling::new(0)
             });
-            let connected = punch_paced_cone_candidates(runtime.clone(), signaling, 2, true)
-                .await
-                .unwrap();
+            let connected = punch_paced_cone_candidates(
+                runtime.clone(),
+                signaling,
+                2,
+                Some(UdpPunchHint::PortPreserving),
+            )
+            .await
+            .unwrap();
 
             assert_eq!(connected.is_some(), preserve_mapped_port);
             if !preserve_mapped_port {
@@ -1035,6 +1075,60 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn hybrid_punch_accepts_only_a_preserved_mapping_on_the_selected_egress() {
+        let server = "192.0.2.1:3478".parse().unwrap();
+        for (ip, preserves_port, connects) in [
+            ([203, 0, 113, 1], true, true),
+            ([203, 0, 113, 2], true, false),
+            ([203, 0, 113, 1], false, false),
+        ] {
+            let runtime = Arc::new(MockRuntime {
+                preserve_mapped_port: preserves_port,
+                ..MockRuntime::new()
+            });
+            let socket = punch_cone_candidate(
+                runtime.clone(),
+                Arc::new(RecordingSignaling::new(0)),
+                2,
+                Some(UdpPunchHint::PortPreservingEgress {
+                    ip: ip.into(),
+                    server,
+                }),
+                0,
+            )
+            .await
+            .unwrap();
+            assert_eq!(socket.is_some(), connects);
+            assert_eq!(*runtime.observers.lock().unwrap(), vec![server]);
+        }
+    }
+
+    #[tokio::test]
+    async fn paced_punch_uses_the_second_observer_when_the_first_candidate_stalls() {
+        let servers = [
+            "192.0.2.1:3478".parse().unwrap(),
+            "192.0.2.2:3478".parse().unwrap(),
+        ];
+        let runtime = Arc::new(MockRuntime {
+            stall_first_connect: true,
+            ..MockRuntime::new()
+        });
+        let socket = punch_paced_cone_candidates(
+            runtime.clone(),
+            Arc::new(RecordingSignaling::new(0)),
+            2,
+            Some(UdpPunchHint::SeparatedMappings {
+                ip: Ipv4Addr::from([203, 0, 113, 1]),
+                servers,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(socket.is_some());
+        assert!(runtime.observers.lock().unwrap().starts_with(&servers));
     }
 
     #[tokio::test]

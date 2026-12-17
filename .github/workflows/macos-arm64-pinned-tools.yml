@@ -37,7 +37,7 @@ jobs:
           archive="$RUNNER_TEMP/easytier-protoc.zip"
           curl --fail --location --retry 3 --connect-timeout 15 --max-time 90 \
             -o "$archive" https://github.com/protocolbuffers/protobuf/releases/download/v35.1/protoc-35.1-osx-x86_64.zip
-          printf '%s  %s\n' 537d73604a344ded6fc94e98e07e529d4fe4a0b09e59905353950fafc2a1f7 "$archive" | shasum -a 256 -c -
+          printf '%s  %s\n' 537d73604a344ded6fc94e98e07e529d4fe3e4a0b09e59905353950fafc2a1f7 "$archive" | shasum -a 256 -c -
           unzip -q "$archive" -d "$RUNNER_TEMP/easytier-protoc"
           test "$("$RUNNER_TEMP/easytier-protoc/bin/protoc" --version)" = "libprotoc 35.1"
           echo "$RUNNER_TEMP/easytier-protoc/bin" >> "$GITHUB_PATH"

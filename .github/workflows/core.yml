@@ -195,7 +195,7 @@ jobs:
             OS: macos-15-intel
             ARTIFACT_NAME: macos-x86_64
           - TARGET: aarch64-apple-darwin
-            OS: macos-latest
+            OS: macos-26-intel
             ARTIFACT_NAME: macos-aarch64
 
           - TARGET: x86_64-pc-windows-msvc

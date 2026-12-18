@@ -1,0 +1,355 @@
+name: FastP2P 2.0.221 release upload
+on:
+  push:
+    branches: [ci/fastp2p-2.0.221-release-upload]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    env:
+      SOURCE_SHA: a648695c8972ed097365954453edb78fc4cc17f9
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Verify source revision
+        run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Verify, package and upload release files to the draft
+        run: |
+          cat > release-build.json <<'BUILD'
+          {
+            "version": "v2.7.1-fastp2p-2.0.221",
+            "sha": "a648695c8972ed097365954453edb78fc4cc17f9",
+            "artifacts": {
+              "core": [
+                {
+                  "name": "Easytier-Magisk",
+                  "id": 17208070683,
+                  "run": 50244327824,
+                  "digest": "sha256:640fc00be34d6fba33d2eb63405cd6f9e433ab7827d38c346d264782f27e31c1"
+                },
+                {
+                  "name": "easytier-freebsd-13.2-x86_64",
+                  "id": 17206122081,
+                  "run": 50244327824,
+                  "digest": "sha256:4d61a0dd311e19c0774944bb9db7ecfa5da3da3b2fbcf13fa2b429226f286126"
+                },
+                {
+                  "name": "easytier-linux-aarch64",
+                  "id": 17204488428,
+                  "run": 50244327824,
+                  "digest": "sha256:a1db34f840723710056d4f6fb0931457c81060f99b999cca8b6491c7da7cec14"
+                },
+                {
+                  "name": "easytier-linux-arm",
+                  "id": 17203938947,
+                  "run": 50244327824,
+                  "digest": "sha256:36403ea8b0bed113563bb74b6ba7201ea364d11ef1d98266b3acf2e4b8f4e15f"
+                },
+                {
+                  "name": "easytier-linux-armhf",
+                  "id": 17206670560,
+                  "run": 50244327824,
+                  "digest": "sha256:06022fc55860eee1725ab82c698d5d421f531ec4711b491f68b1551724c15864"
+                },
+                {
+                  "name": "easytier-linux-armv7",
+                  "id": 17206206931,
+                  "run": 50244327824,
+                  "digest": "sha256:0a81aee1dc83d19ddddb6283cf3aa64178320f619852c936735598c9583af38e"
+                },
+                {
+                  "name": "easytier-linux-armv7hf",
+                  "id": 17205827985,
+                  "run": 50244327824,
+                  "digest": "sha256:67b6854904e3bc82f2b510d273d981f7ccb8c2d010fd25d4282830de66c5171f"
+                },
+                {
+                  "name": "easytier-linux-loongarch64",
+                  "id": 17204836960,
+                  "run": 50244327824,
+                  "digest": "sha256:e92822379e9376e562f4be2efbfee10e2528e0eb7b8587539d0de8e7f998ce61"
+                },
+                {
+                  "name": "easytier-linux-mips",
+                  "id": 17204482702,
+                  "run": 50244327824,
+                  "digest": "sha256:86f5d5d80ff229a9be89cacf0b7983207450e755e72cfd91b3d3bb211ec0a062"
+                },
+                {
+                  "name": "easytier-linux-mipsel",
+                  "id": 17204919042,
+                  "run": 50244327824,
+                  "digest": "sha256:bcd0dcc348cbe3e0bff5a45b0328a9350feee2b49612425b8aeed665a691ecbe"
+                },
+                {
+                  "name": "easytier-linux-ppc64le",
+                  "id": 17205717700,
+                  "run": 50244327824,
+                  "digest": "sha256:9eb2c466481fc3148b67e4234722926bef3871958262d549b6dd8c6dd20ada95"
+                },
+                {
+                  "name": "easytier-linux-riscv64",
+                  "id": 17204741913,
+                  "run": 50244327824,
+                  "digest": "sha256:946c7772e1649efd71796e5ecea52ba4f27ca948fbaea6bfb7b342a9e471f0e0"
+                },
+                {
+                  "name": "easytier-linux-x86_64",
+                  "id": 17203887980,
+                  "run": 50244327824,
+                  "digest": "sha256:1a46e780d08b63b173a446ade51419ba73698dbaf06ca526ec528c0d391ddba8"
+                },
+                {
+                  "name": "easytier-macos-aarch64",
+                  "id": 17209551661,
+                  "run": 50253695802,
+                  "digest": "sha256:c5392a17fde611c57d5309f18656ffeabaef507760a729740feb392e2e40fac9"
+                },
+                {
+                  "name": "easytier-macos-x86_64",
+                  "id": 17205684999,
+                  "run": 50244327824,
+                  "digest": "sha256:d6cd9277dab73985bee8ec727182ef854b18eb30547399dc89b9899e5068f913"
+                },
+                {
+                  "name": "easytier-web-dashboard",
+                  "id": 17204111007,
+                  "run": 50244327824,
+                  "digest": "sha256:41ef836f05d38182331f89e94d7c06a6296815a47b6f6ead5a0aa60aec1c95a4"
+                },
+                {
+                  "name": "easytier-windows-arm64",
+                  "id": 17204897301,
+                  "run": 50244327824,
+                  "digest": "sha256:d1f082edbc5fe3ea281692cd2ef445b9cd2beef7f6f780b37dc8c72050b53167"
+                },
+                {
+                  "name": "easytier-windows-i686",
+                  "id": 17206073932,
+                  "run": 50244327824,
+                  "digest": "sha256:f3283648f8732c2418a1959ecf4a7302f8a4fd1ecf51f0e8652bcb2e465cef18"
+                },
+                {
+                  "name": "easytier-windows-x86_64",
+                  "id": 17206065619,
+                  "run": 50244327824,
+                  "digest": "sha256:09e94df70ff88ef36e52973d55dd77f3d1e61885399e69989661c7ebd3263640"
+                }
+              ],
+              "gui": [
+                {
+                  "name": "easytier-gui-linux-aarch64",
+                  "id": 17203613995,
+                  "run": 50244327849,
+                  "digest": "sha256:e6cf2494cc649d09a263d21d0d0f13b2a438becb83bff79283361d1b0563cb20"
+                },
+                {
+                  "name": "easytier-gui-linux-x86_64",
+                  "id": 17204022583,
+                  "run": 50244327849,
+                  "digest": "sha256:27e89cd2383429c7285033a16c35def651180b8ca37b4fb00f2e1fcfaf550255"
+                },
+                {
+                  "name": "easytier-gui-macos-aarch64",
+                  "id": 17208587963,
+                  "run": 50246210472,
+                  "digest": "sha256:d9d5ec65dd43be8abf4a1338885669226c2ef6351c664a58625f096cd2c89768"
+                },
+                {
+                  "name": "easytier-gui-macos-x86_64",
+                  "id": 17210207287,
+                  "run": 50253932937,
+                  "digest": "sha256:0a2824fbb27796e82788ffe8b8253ae77743d1115f09769801de13c0049e35c7"
+                },
+                {
+                  "name": "easytier-gui-windows-arm64",
+                  "id": 17204212397,
+                  "run": 50244327849,
+                  "digest": "sha256:96e6a4450ac121f2df2de6636e5d5f26ad0cb329dce19f13f6099b81c8e510be"
+                },
+                {
+                  "name": "easytier-gui-windows-i686",
+                  "id": 17203459846,
+                  "run": 50244327849,
+                  "digest": "sha256:3c8545724c8b50173c639ecc564e948c6b05788b51b8163c923e8d8bbbbe975d"
+                },
+                {
+                  "name": "easytier-gui-windows-x86_64",
+                  "id": 17206075493,
+                  "run": 50244327849,
+                  "digest": "sha256:e6a2d9d85f3c39e32bb8fbe29d231db93c085e6844d0ae745cca6dd6df032ac2"
+                }
+              ],
+              "android": [
+                {
+                  "name": "easytier-mobile-android-aarch64",
+                  "id": 17204517156,
+                  "run": 50244327877,
+                  "digest": "sha256:87c784da8a307ca52f0810ad30f1d32bdc32d7ecae01122f93253741b5b6a215"
+                },
+                {
+                  "name": "easytier-mobile-android-armv7",
+                  "id": 17204666532,
+                  "run": 50244327877,
+                  "digest": "sha256:5257a56fb6d69f9f4eab737df45b77fe4d29ae5b435eb9b55cc7b56e30555c36"
+                },
+                {
+                  "name": "easytier-mobile-android-i686",
+                  "id": 17204960911,
+                  "run": 50244327877,
+                  "digest": "sha256:a23556e257e5638c385328ff819ef494cefc9af7b26ac2ce73c76d0e12351169"
+                },
+                {
+                  "name": "easytier-mobile-android-x86_64",
+                  "id": 17204542779,
+                  "run": 50244327877,
+                  "digest": "sha256:b9f9693692c8b6390356407e5279979dd2bee657c9f63d758454de100b76deb8"
+                }
+              ],
+              "ohos": [
+                {
+                  "name": "easytier-ohrs",
+                  "id": 17204203338,
+                  "run": 50244327892,
+                  "digest": "sha256:bee665c9019cfc88f9f8a0392faefd1b6798f4c5cdc60c6df83e137e2ac77ff8"
+                }
+              ]
+            },
+            "assets": [
+              "Easytier-Magisk-v2.7.1-fastp2p-2.0.221.zip",
+              "SHA256SUMS",
+              "app-arm-release.apk",
+              "app-arm64-release.apk",
+              "app-x86-release.apk",
+              "app-x86_64-release.apk",
+              "easytier-freebsd-13.2-x86_64-v2.7.1-fastp2p-2.0.221.zip",
+              "easytier-gui-2.7.1-1.aarch64.rpm",
+              "easytier-gui-2.7.1-1.x86_64.rpm",
+              "easytier-gui_2.7.1_aarch64.AppImage",
+              "easytier-gui_2.7.1_aarch64.dmg",
+              "easytier-gui_2.7.1_amd64.AppImage",
+              "easytier-gui_2.7.1_amd64.deb",
+              "easytier-gui_2.7.1_arm64-setup.exe",
+              "easytier-gui_2.7.1_arm64.deb",
+              "easytier-gui_2.7.1_x64-setup.exe",
+              "easytier-gui_2.7.1_x64.dmg",
+              "easytier-gui_2.7.1_x86-setup.exe",
+              "easytier-linux-aarch64-v2.7.1-fastp2p-2.0.221.zip",
+              "easytier-linux-arm-v2.7.1-fastp2p-2.0.221.zip",
+              "easytier-linux-armhf-v2.7.1-fastp2p-2.0.221.zip",
+              "easytier-linux-armv7-v2.7.1-fastp2p-2.0.221.zip",
+              "easytier-linux-armv7hf-v2.7.1-fastp2p-2.0.221.zip",
+              "easytier-linux-loongarch64-v2.7.1-fastp2p-2.0.221.zip",
+              "easytier-linux-mips-v2.7.1-fastp2p-2.0.221.zip",
+              "easytier-linux-mipsel-v2.7.1-fastp2p-2.0.221.zip",
+              "easytier-linux-ppc64le-v2.7.1-fastp2p-2.0.221.zip",
+              "easytier-linux-riscv64-v2.7.1-fastp2p-2.0.221.zip",
+              "easytier-linux-x86_64-v2.7.1-fastp2p-2.0.221.zip",
+              "easytier-macos-aarch64-v2.7.1-fastp2p-2.0.221.zip",
+              "easytier-macos-x86_64-v2.7.1-fastp2p-2.0.221.zip",
+              "easytier-ohrs.har",
+              "easytier-web-dashboard-v2.7.1-fastp2p-2.0.221.zip",
+              "easytier-windows-arm64-v2.7.1-fastp2p-2.0.221.zip",
+              "easytier-windows-i686-v2.7.1-fastp2p-2.0.221.zip",
+              "easytier-windows-x86_64-v2.7.1-fastp2p-2.0.221.zip"
+            ]
+          }
+          BUILD
+          cat > hosted-release.py <<'SCRIPT'
+          from concurrent.futures import ThreadPoolExecutor
+          from pathlib import Path
+          import hashlib
+          import json
+          import os
+          import subprocess
+          import sys
+          import zipfile
+
+
+          repo = os.environ['GITHUB_REPOSITORY']
+          build = json.loads(Path('release-build.json').read_text())
+          tag = build['version']
+
+
+          def api(path):
+              return json.loads(subprocess.check_output(['gh', 'api', f'repos/{repo}/{path}']))
+
+
+          def sha256(path):
+              with path.open('rb') as file:
+                  return 'sha256:' + hashlib.file_digest(file, 'sha256').hexdigest()
+
+
+          def download(entry):
+              artifact_id = entry['id']
+              remote = api(f'actions/artifacts/{artifact_id}')
+              assert remote['name'] == entry['name'] and remote['digest'] == entry['digest']
+              raw = Path(f'actions-{artifact_id}.zip')
+              with raw.open('wb') as file:
+                  subprocess.run(['gh', 'api', f'repos/{repo}/actions/artifacts/{artifact_id}/zip'], check=True, stdout=file)
+              assert sha256(raw) == entry['digest']
+              with zipfile.ZipFile(raw) as archive:
+                  archive.extractall(Path('release-input') / entry['name'])
+              raw.unlink()
+
+
+          entries = [entry for group in build['artifacts'].values() for entry in group]
+          assert len(entries) == 31 and len({entry['name'] for entry in entries}) == len(entries)
+          with ThreadPoolExecutor(max_workers=5) as pool:
+              list(pool.map(download, entries))
+
+          subprocess.run(['node', '-e', '''
+          const fs = require('node:fs/promises');
+          const { packageAssets } = require('./.github/scripts/nightly-release.js');
+          (async () => {
+            const build = JSON.parse(await fs.readFile('release-build.json', 'utf8'));
+            await packageAssets({build, source: 'release-input', directory: 'release-output'});
+            if (build.assets.length !== 36) throw new Error('Incorrect number of release files');
+          })().catch(error => { console.error(error); process.exitCode = 1; });
+          '''], check=True)
+          subprocess.run(['sha256sum', '-c', '--strict', 'SHA256SUMS'], cwd='release-output', check=True)
+          files = {path.name: {'digest': sha256(path), 'size': path.stat().st_size}
+                   for path in Path('release-output').iterdir()}
+          original = api('releases/tags/v2.7.1-fastp2p-2.0.218')
+          expected = {entry['name'].replace('v2.7.1-fastp2p-2.0.218', tag) for entry in original['assets']}
+          assert files.keys() == expected
+          release = next(item for item in api('releases?per_page=100') if item['tag_name'] == tag)
+          assert release['draft'] and release['target_commitish'] == build['sha']
+          remote = {entry['name']: entry for entry in api(f'releases/{release["id"]}/assets?per_page=100')}
+
+
+          def upload(name):
+              previous = remote.get(name, {})
+              if previous.get('digest') != files[name]['digest'] or previous.get('state') != 'uploaded':
+                  if previous.get('state') == 'starter':
+                      subprocess.run(['gh', 'api', '--method', 'DELETE',
+                                      f'repos/{repo}/releases/assets/{previous["id"]}'], check=True)
+                  subprocess.run(['gh','release','upload',tag,'--repo',repo,'--clobber',f'release-output/{name}'],
+                                 check=True, timeout=240)
+
+
+          with ThreadPoolExecutor(max_workers=4) as pool:
+              list(pool.map(upload, sorted(files)))
+          remote = {entry['name']: entry for entry in api(f'releases/{release["id"]}/assets?per_page=100')}
+          assert remote.keys() == files.keys()
+          for name, expected in files.items():
+              assert remote[name]['digest'] == expected['digest'] and remote[name]['size'] == expected['size'], name
+          Path('release-attestation.json').write_text(json.dumps({'tag': tag, 'sha': build['sha'], 'files': files}, indent=2)+'\n')
+          print(f'Uploaded and verified {len(files)} draft release files.', flush=True)
+
+          SCRIPT
+          python hosted-release.py
+      - uses: actions/upload-artifact@v5
+        with:
+          name: verified-release-attestation
+          path: |
+            release-attestation.json
+            release-output/SHA256SUMS
+          if-no-files-found: error

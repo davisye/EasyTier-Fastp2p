@@ -34,11 +34,29 @@ runs:
       shell: bash
 
     - name: Setup protoc
+      if: ${{ runner.os != 'macOS' }}
       uses: arduino/setup-protoc@v3
       with:
         version: '35.1'
         # GitHub repo token to use to avoid rate limiter
         repo-token: ${{ inputs.token }}
+
+    - name: Install pinned macOS protoc
+      if: ${{ runner.os == 'macOS' }}
+      shell: bash
+      run: |
+        case "$(uname -m)" in
+          x86_64) ARCH=x86_64; DIGEST=537d73604a344ded6fc94e98e07e529d4fe3e4a0b09e59905353950fafc2a1f7 ;;
+          arm64) ARCH=aarch_64; DIGEST=193289af0470c6a1aada357d4fba0bbf8d78bfaac8b5e42ca30af2ef75583de2 ;;
+          *) exit 1 ;;
+        esac
+        protoc_dir=$(mktemp -d "$RUNNER_TEMP/easytier-protoc.XXXXXXXX")
+        archive="$protoc_dir/protoc.zip"
+        curl --fail --location --retry 3 --connect-timeout 15 --max-time 90 \
+          -o "$archive" "https://github.com/protocolbuffers/protobuf/releases/download/v35.1/protoc-35.1-osx-$ARCH.zip"
+        printf '%s  %s\n' "$DIGEST" "$archive" | shasum -a 256 -c -
+        unzip -q "$archive" -d "$protoc_dir"
+        echo "$protoc_dir/bin" >> "$GITHUB_PATH"
 
     - name: Verify protoc version
       run: |
@@ -64,7 +82,15 @@ runs:
         libxdo-dev
       shell: bash
 
+    - name: Install pinned macOS Rust toolchain
+      if: ${{ runner.os == 'macOS' }}
+      shell: bash
+      env:
+        RUST_TARGET: ${{ inputs.target }}
+      run: rustup toolchain install 1.95 --profile minimal --target "$RUST_TARGET" --no-self-update
+
     - uses: actions-rust-lang/setup-rust-toolchain@v1
+      if: ${{ runner.os != 'macOS' }}
       with:
         toolchain: 1.95
         target: ${{ !contains(inputs.target, 'mips') && inputs.target || '' }}

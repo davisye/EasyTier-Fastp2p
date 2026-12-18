@@ -11,6 +11,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use quanta::Instant;
 use rand::seq::IteratorRandom as _;
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
@@ -29,8 +30,8 @@ use crate::{
 
 use super::client::{
     HostResolverIter, StunDnsRuntime, StunNatTypeDetectResult, StunSocketRuntime,
-    TcpNatTypeDetector, UdpNatTypeDetector, UdpPunchHint, stun_udp_bind_options, tcp_bind_request,
-    udp_bind_request,
+    TcpNatTypeDetector, UdpNatCache, UdpNatTypeDetector, UdpPunchHint, stun_udp_bind_options,
+    tcp_bind_request, udp_bind_request,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,11 +105,12 @@ where
     tcp_stun_servers: Arc<RwLock<Vec<String>>>,
     stun_servers_v6: Arc<RwLock<Vec<String>>>,
     tcp_stun_servers_v6: Vec<String>,
-    udp_nat_test_result: Arc<RwLock<Option<StunNatTypeDetectResult>>>,
+    udp_nat: Arc<RwLock<UdpNatCache>>,
     tcp_nat_test_result: Arc<RwLock<Option<StunNatTypeDetectResult>>>,
     public_ipv6: Arc<RwLock<Option<Ipv6Addr>>>,
     nat_test_result_time: Arc<RwLock<i64>>,
     redetect_notify: Arc<tokio::sync::Notify>,
+    udp_path_refresh: Arc<tokio::sync::Notify>,
     tasks: Mutex<JoinSet<()>>,
     started: AtomicBool,
 }
@@ -176,11 +178,12 @@ where
             tcp_stun_servers: Arc::new(RwLock::new(servers.tcp_servers)),
             stun_servers_v6: Arc::new(RwLock::new(servers.udp_v6_servers)),
             tcp_stun_servers_v6: servers.tcp_v6_servers,
-            udp_nat_test_result: Arc::new(RwLock::new(None)),
+            udp_nat: Arc::new(RwLock::new(UdpNatCache::default())),
             tcp_nat_test_result: Arc::new(RwLock::new(None)),
             public_ipv6: Arc::new(RwLock::new(None)),
             nat_test_result_time: Arc::new(RwLock::new(unix_timestamp())),
             redetect_notify: Arc::new(tokio::sync::Notify::new()),
+            udp_path_refresh: Arc::new(tokio::sync::Notify::new()),
             tasks: Mutex::new(JoinSet::new()),
             started: AtomicBool::new(false),
         }
@@ -306,11 +309,13 @@ where
         let dns = self.dns.clone();
         let socket_context = self.udp_socket_context.clone();
         let stun_servers = self.stun_servers.clone();
-        let udp_nat_test_result = self.udp_nat_test_result.clone();
+        let udp_nat = self.udp_nat.clone();
         let nat_test_time = self.nat_test_result_time.clone();
         let redetect_notify = self.redetect_notify.clone();
+        let udp_path_refresh = self.udp_path_refresh.clone();
         self.tasks.lock().unwrap().spawn(async move {
             loop {
+                let revision = udp_nat.read().unwrap().revision;
                 let servers = sampled_servers(&stun_servers.read().unwrap());
                 let detector = UdpNatTypeDetector::new(
                     runtime.clone(),
@@ -341,9 +346,10 @@ where
 
                 let mut sleep_sec = 10;
                 if let Ok(result) = result {
-                    *nat_test_time.write().unwrap() = unix_timestamp();
                     let completed_extra_test = result.extra_bind_test.is_some();
-                    *udp_nat_test_result.write().unwrap() = Some(result);
+                    if udp_nat.write().unwrap().publish(revision, result) {
+                        *nat_test_time.write().unwrap() = unix_timestamp();
+                    }
                     if nat_type != NatType::Unknown
                         && (nat_type != NatType::Symmetric || completed_extra_test)
                     {
@@ -352,6 +358,7 @@ where
                 }
 
                 tokio::select! {
+                    _ = udp_path_refresh.notified() => {}
                     _ = redetect_notify.notified() => {}
                     _ = crate::foundation::time::sleep(Duration::from_secs(sleep_sec)) => {}
                 }
@@ -438,6 +445,38 @@ where
             }
         });
     }
+
+    fn observe_udp_mapping<S: VirtualUdpSocket>(
+        &self,
+        socket: &S,
+        revision: u64,
+        mapped: SocketAddr,
+    ) {
+        // A probe through another namespace or mark belongs to another route.
+        if socket.socket_context().with_ip_version(IpVersion::V4)
+            != self
+                .udp_socket_context
+                .clone()
+                .with_ip_version(IpVersion::V4)
+        {
+            return;
+        }
+        let Ok(local) = socket.local_addr() else {
+            return;
+        };
+        if self.udp_nat.write().unwrap().observe_mapping(
+            revision,
+            local.port(),
+            mapped,
+            Instant::now(),
+        ) {
+            tracing::debug!(
+                ?mapped,
+                "UDP STUN mapping changed; refreshing NAT observations"
+            );
+            self.udp_path_refresh.notify_one();
+        }
+    }
 }
 
 #[async_trait]
@@ -448,7 +487,7 @@ where
 {
     fn get_stun_info(&self) -> StunInfo {
         self.start_stun_routine();
-        let udp_result = self.udp_nat_test_result.read().unwrap().clone();
+        let udp_result = self.udp_nat.read().unwrap().result.clone();
         let tcp_result = self.tcp_nat_test_result.read().unwrap().clone();
         let public_ipv6 = *self.public_ipv6.read().unwrap();
         if udp_result.is_none() && tcp_result.is_none() && public_ipv6.is_none() {
@@ -495,9 +534,10 @@ where
     }
 
     fn udp_punch_hint(&self) -> Option<UdpPunchHint> {
-        self.udp_nat_test_result
+        self.udp_nat
             .read()
             .unwrap()
+            .result
             .as_ref()
             .and_then(StunNatTypeDetectResult::udp_punch_hint)
     }
@@ -577,22 +617,23 @@ where
         socket: Arc<<R as VirtualUdpSocketFactory>::Socket>,
         server: SocketAddr,
     ) -> anyhow::Result<SocketAddr> {
-        let known = self
-            .udp_nat_test_result
-            .read()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|result| {
+        let revision = {
+            let cache = self.udp_nat.read().unwrap();
+            let known = cache.result.as_ref().is_some_and(|result| {
                 result
                     .stun_resps
                     .iter()
                     .any(|response| response.stun_server_addr == server)
             });
-        anyhow::ensure!(known, "UDP STUN observer is no longer available");
-        udp_bind_request(socket, server)
+            anyhow::ensure!(known, "UDP STUN observer is no longer available");
+            cache.revision
+        };
+        let mapped = udp_bind_request(socket.clone(), server)
             .await?
             .mapped_socket_addr
-            .ok_or_else(|| anyhow::anyhow!("no UDP STUN mapping found"))
+            .ok_or_else(|| anyhow::anyhow!("no UDP STUN mapping found"))?;
+        self.observe_udp_mapping(socket.as_ref(), revision, mapped);
+        Ok(mapped)
     }
 
     async fn get_udp_port_mapping_with_socket(
@@ -600,13 +641,15 @@ where
         socket: Arc<<R as VirtualUdpSocketFactory>::Socket>,
     ) -> anyhow::Result<SocketAddr> {
         self.start_stun_routine();
-        let mut servers = self
-            .udp_nat_test_result
-            .read()
-            .unwrap()
-            .clone()
-            .map(|result| result.collect_available_stun_server())
-            .unwrap_or_default();
+        let (revision, mut servers) = {
+            let cache = self.udp_nat.read().unwrap();
+            let servers = cache
+                .result
+                .as_ref()
+                .map(|result| result.collect_available_stun_server())
+                .unwrap_or_default();
+            (cache.revision, servers)
+        };
         if servers.is_empty() {
             let mut resolver = HostResolverIter::new(
                 self.dns.clone(),
@@ -629,6 +672,7 @@ where
             match udp_bind_request(socket.clone(), server).await {
                 Ok(response) => {
                     if let Some(mapped_addr) = response.mapped_socket_addr {
+                        self.observe_udp_mapping(socket.as_ref(), revision, mapped_addr);
                         return Ok(mapped_addr);
                     }
                 }

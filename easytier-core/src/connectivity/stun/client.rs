@@ -414,6 +414,49 @@ impl UdpPunchHint {
     }
 }
 
+#[derive(Default)]
+pub(super) struct UdpNatCache {
+    pub(super) revision: u64,
+    pub(super) result: Option<StunNatTypeDetectResult>,
+    last_path_refresh: Option<Instant>,
+}
+
+impl UdpNatCache {
+    pub(super) fn publish(&mut self, revision: u64, result: StunNatTypeDetectResult) -> bool {
+        if revision != self.revision {
+            return false;
+        }
+        self.result = Some(result);
+        self.revision = self.revision.wrapping_add(1);
+        true
+    }
+
+    pub(super) fn observe_mapping(
+        &mut self,
+        revision: u64,
+        local_port: u16,
+        mapped: SocketAddr,
+        now: Instant,
+    ) -> bool {
+        const MIN_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
+        if revision != self.revision
+            || self
+                .last_path_refresh
+                .is_some_and(|last| now.duration_since(last) < MIN_REFRESH_INTERVAL)
+            || !self
+                .result
+                .as_ref()
+                .is_some_and(|result| result.udp_mapping_changed(local_port, mapped))
+        {
+            return false;
+        }
+        self.result = None;
+        self.revision = self.revision.wrapping_add(1);
+        self.last_path_refresh = Some(now);
+        true
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct StunNatTypeDetectResult {
     transport: StunTransport,
@@ -626,6 +669,22 @@ impl StunNatTypeDetectResult {
             }
         }
         None
+    }
+
+    fn udp_mapping_changed(&self, local_port: u16, mapped: SocketAddr) -> bool {
+        let (StunTransport::Udp, SocketAddr::V4(mapped)) = (self.transport, mapped) else {
+            return false;
+        };
+        let known = self.public_ips();
+        if !known.contains(&IpAddr::V4(*mapped.ip())) {
+            return known.iter().any(IpAddr::is_ipv4);
+        }
+        let expected_to_preserve = match self.udp_punch_hint() {
+            Some(UdpPunchHint::PortPreserving) => true,
+            Some(UdpPunchHint::PortPreservingEgress { ip, .. }) => ip == *mapped.ip(),
+            _ => false,
+        };
+        expected_to_preserve && mapped.port() != local_port
     }
 
     pub fn extend_result(&mut self, other: Self) {
@@ -1188,6 +1247,40 @@ mod tests {
             udp_mapping_samples(&[first, second, rewritten, divergent]).udp_punch_hint(),
             None
         );
+    }
+
+    #[test]
+    fn udp_path_refresh_keeps_known_egress_rotation_and_rejects_obsolete_scans() {
+        let samples = [
+            ("192.0.2.1:3478", "203.0.113.1:45000"),
+            ("192.0.2.2:3478", "203.0.113.2:45000"),
+        ];
+        let mut cache = UdpNatCache::default();
+        let now = Instant::now();
+        assert!(cache.publish(0, udp_mapping_samples(&samples)));
+        let revision = cache.revision;
+        assert!(!cache.observe_mapping(revision, 44000, "203.0.113.2:44000".parse().unwrap(), now));
+        assert!(cache.observe_mapping(revision, 44000, "203.0.113.3:44000".parse().unwrap(), now));
+        assert!(cache.result.is_none());
+        assert!(!cache.publish(revision, udp_mapping_samples(&samples)));
+        assert!(cache.publish(cache.revision, udp_mapping_samples(&samples)));
+        let revision = cache.revision;
+        let rewritten = "203.0.113.2:44123".parse().unwrap();
+        assert!(!cache.observe_mapping(revision, 44000, rewritten, now));
+        assert!(cache.observe_mapping(revision, 44000, rewritten, now + Duration::from_secs(10)));
+        assert!(cache.result.is_none());
+    }
+
+    #[test]
+    fn hybrid_egress_does_not_refresh_when_the_non_preserving_exit_rewrites() {
+        let samples = [
+            ("192.0.2.1:3478", "203.0.113.1:45000"),
+            ("192.0.2.2:3478", "203.0.113.1:45000"),
+            ("192.0.2.3:3478", "203.0.113.2:45001"),
+        ];
+        let result = udp_mapping_samples(&samples);
+        assert!(!result.udp_mapping_changed(44000, "203.0.113.2:44001".parse().unwrap()));
+        assert!(result.udp_mapping_changed(44000, "203.0.113.1:44001".parse().unwrap()));
     }
 
     #[test]

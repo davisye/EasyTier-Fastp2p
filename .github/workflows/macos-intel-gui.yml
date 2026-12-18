@@ -40,8 +40,10 @@ jobs:
         with:
           version: 10
           run_install: false
-      - name: Install frontend dependencies
-        run: pnpm -r install --frozen-lockfile
+      - name: Prepare frontend workspace
+        run: |
+          pnpm -r install --frozen-lockfile
+          pnpm -r --workspace-concurrency=1 --filter 'easytier-gui...' build
       - name: Build ad-hoc signed Intel GUI
         uses: tauri-apps/tauri-action@v0
         env:

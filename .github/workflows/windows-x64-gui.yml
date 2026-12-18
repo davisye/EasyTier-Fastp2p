@@ -1,0 +1,42 @@
+name: FastP2P 2.0.221 Windows x64 GUI recovery
+on:
+  push:
+    branches: [ci/fastp2p-2.0.221-windows-gui]
+permissions:
+  contents: read
+env:
+  SOURCE_SHA: a648695c8972ed097365954453edb78fc4cc17f9
+  TARGET: x86_64-pc-windows-msvc
+defaults:
+  run:
+    shell: bash
+jobs:
+  gui:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Identify source revision
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          echo "GIT_DESC=$(git log -1 --format=%cd.%h --date=format:%Y-%m-%d_%H:%M:%S)" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/prepare-build
+        with:
+          target: ${{ env.TARGET }}
+          gui: true
+          pnpm: true
+          pnpm-build-filter: easytier-gui...
+          token: ${{ github.token }}
+      - name: Copy Windows drivers
+        run: find easytier/third_party/x86_64 -maxdepth 1 -type f \( -name '*.dll' -o -name '*.sys' \) -exec cp {} easytier-gui/src-tauri/ \;
+      - name: Build Windows GUI
+        uses: tauri-apps/tauri-action@v0
+        with:
+          projectPath: ./easytier-gui
+          args: --verbose --target x86_64-pc-windows-msvc
+      - uses: actions/upload-artifact@v5
+        with:
+          name: easytier-gui-windows-x86_64
+          path: target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+          if-no-files-found: error

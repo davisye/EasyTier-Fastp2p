@@ -1,0 +1,56 @@
+name: FastP2P 2.0.221 Intel GUI recovery
+
+on:
+  push:
+    branches: [ci/fastp2p-2.0.221-intel-gui]
+
+permissions:
+  contents: read
+
+env:
+  SOURCE_SHA: a648695c8972ed097365954453edb78fc4cc17f9
+  TARGET: x86_64-apple-darwin
+
+jobs:
+  gui:
+    runs-on: macos-26-intel
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Identify source revision
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          echo "GIT_DESC=$(git log -1 --format=%cd.%h --date=format:%Y-%m-%d_%H:%M:%S)" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/prepare-build
+        with:
+          target: ${{ env.TARGET }}
+          gui: false
+          pnpm: false
+          token: ${{ github.token }}
+      - name: Install Rust WASM target
+        run: rustup target add --toolchain 1.95 wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 10
+          run_install: false
+      - name: Install frontend dependencies
+        run: pnpm -r install --frozen-lockfile
+      - name: Build ad-hoc signed Intel GUI
+        uses: tauri-apps/tauri-action@v0
+        env:
+          APPLE_SIGNING_IDENTITY: '-'
+        with:
+          projectPath: ./easytier-gui
+          args: --verbose --target x86_64-apple-darwin
+      - uses: actions/upload-artifact@v5
+        with:
+          name: easytier-gui-macos-x86_64
+          path: target/x86_64-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error

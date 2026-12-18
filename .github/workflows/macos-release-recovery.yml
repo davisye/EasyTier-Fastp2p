@@ -1,0 +1,117 @@
+name: FastP2P 2.0.221 macOS builds
+
+on:
+  push:
+    branches: [ci/fastp2p-2.0.221-macos]
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  SOURCE_SHA: a648695c8972ed097365954453edb78fc4cc17f9
+
+jobs:
+  intel:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - work: core
+            runner: macos-26-intel
+          - work: embedded-web
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Identify release source
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          echo "GIT_DESC=$(git log -1 --format=%cd.%h --date=format:%Y-%m-%d_%H:%M:%S)" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v5
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50244327824
+          name: easytier-web-dashboard
+          path: easytier-web/frontend/dist/
+      - uses: ./.github/actions/prepare-build
+        with:
+          target: ${{ env.TARGET }}
+          gui: false
+          pnpm: false
+          token: ${{ github.token }}
+      - name: Build Intel Core and Web
+        if: matrix.work == 'core'
+        run: |
+          cargo build --locked --release --target "$TARGET" --features jemalloc
+          mkdir artifacts
+          for name in easytier-core easytier-cli easytier-web; do
+            install -m 0755 "target/$TARGET/release/$name" artifacts/
+          done
+      - name: Build embedded Web
+        if: matrix.work == 'embedded-web'
+        run: |
+          cargo build --locked --release --target "$TARGET" --package easytier-web --features embed
+          mkdir artifacts
+          install -m 0755 "target/$TARGET/release/easytier-web" artifacts/easytier-web-embed
+      - uses: actions/upload-artifact@v5
+        with:
+          name: macos-intel-part-${{ matrix.work }}
+          path: artifacts/
+          if-no-files-found: error
+
+  assemble:
+    needs: intel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: macos-intel-part-*
+          path: artifacts/
+          merge-multiple: true
+      - name: Verify architecture
+        run: |
+          for name in easytier-core easytier-cli easytier-web easytier-web-embed; do
+            file -b "artifacts/$name" | grep -E '^Mach-O.*x86_64'
+          done
+      - uses: actions/upload-artifact@v5
+        with:
+          name: easytier-macos-x86_64
+          path: artifacts/
+          if-no-files-found: error
+
+  arm-gui:
+    runs-on: macos-15-intel
+    env:
+      TARGET: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Identify release source
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          echo "GIT_DESC=$(git log -1 --format=%cd.%h --date=format:%Y-%m-%d_%H:%M:%S)" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/prepare-build
+        with:
+          target: ${{ env.TARGET }}
+          gui: true
+          pnpm: true
+          pnpm-build-filter: easytier-gui...
+          token: ${{ github.token }}
+      - name: Build ad-hoc signed ARM64 GUI
+        uses: tauri-apps/tauri-action@v0
+        env:
+          APPLE_SIGNING_IDENTITY: '-'
+        with:
+          projectPath: ./easytier-gui
+          args: --verbose --target aarch64-apple-darwin
+      - uses: actions/upload-artifact@v5
+        with:
+          name: easytier-gui-macos-aarch64
+          path: target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error

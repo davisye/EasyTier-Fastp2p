@@ -530,7 +530,10 @@ where
     }
 
     fn udp_port_preserved_across_egresses(&self) -> bool {
-        self.udp_punch_hint() == Some(UdpPunchHint::PortPreserving)
+        matches!(
+            self.udp_punch_hint(),
+            Some(UdpPunchHint::PortPreserving | UdpPunchHint::PortPreservingPair { .. })
+        )
     }
 
     fn udp_punch_hint(&self) -> Option<UdpPunchHint> {

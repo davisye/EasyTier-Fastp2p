@@ -115,6 +115,13 @@ where
     )
     .await?;
     let (expected_egress, observer) = match hint {
+        Some(UdpPunchHint::PortPreservingPair { observations }) => {
+            // Keep the later candidates on normal STUN resolution. They use
+            // the same paced budget if the directed observations are stale.
+            observations
+                .get(candidate_index)
+                .map_or((None, None), |&(ip, server)| (Some(ip), Some(server)))
+        }
         Some(UdpPunchHint::PortPreservingEgress { ip, server }) => (Some(ip), Some(server)),
         Some(UdpPunchHint::SeparatedMappings { ip, servers }) => {
             (Some(ip), Some(servers[candidate_index % servers.len()]))
@@ -1104,6 +1111,34 @@ mod tests {
             assert_eq!(socket.is_some(), connects);
             assert_eq!(*runtime.observers.lock().unwrap(), vec![server]);
         }
+    }
+
+    #[tokio::test]
+    async fn paired_egress_punch_uses_ordinary_resolution_after_two_stale_observations() {
+        let servers = [
+            "192.0.2.1:3478".parse().unwrap(),
+            "192.0.2.2:3478".parse().unwrap(),
+        ];
+        let runtime = Arc::new(MockRuntime {
+            preserve_mapped_port: true,
+            ..MockRuntime::new()
+        });
+        let socket = punch_paced_cone_candidates(
+            runtime.clone(),
+            Arc::new(RecordingSignaling::new(0)),
+            2,
+            Some(UdpPunchHint::PortPreservingPair {
+                observations: [
+                    ([203, 0, 113, 2].into(), servers[0]),
+                    ([203, 0, 113, 3].into(), servers[1]),
+                ],
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(socket.is_some());
+        assert_eq!(*runtime.observers.lock().unwrap(), servers);
+        assert!(runtime.resolve_count.load(Ordering::Relaxed) >= 3);
     }
 
     #[tokio::test]

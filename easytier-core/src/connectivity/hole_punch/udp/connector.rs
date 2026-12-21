@@ -298,10 +298,13 @@ where
 
             if self.try_cone_before_sym.load(Ordering::Relaxed) {
                 if std::mem::take(&mut try_paced) {
-                    let hint = self
-                        .stun
-                        .udp_punch_hint()
-                        .filter(|hint| matches!(hint, UdpPunchHint::SeparatedMappings { .. }));
+                    let hint = self.stun.udp_punch_hint().filter(|hint| {
+                        matches!(
+                            hint,
+                            UdpPunchHint::SeparatedMappings { .. }
+                                | UdpPunchHint::PortPreservingPair { .. }
+                        )
+                    });
                     let ret = self.try_paced_candidates(task_info.dst_peer_id, hint).await;
                     if self.handle_punch_result(ret, None, None).await
                         || self.should_skip_blacklisted(task_info.dst_peer_id)

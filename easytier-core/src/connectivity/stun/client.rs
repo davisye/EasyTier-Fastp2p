@@ -395,6 +395,9 @@ pub enum StunTransport {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UdpPunchHint {
     PortPreserving,
+    PortPreservingPair {
+        observations: [(Ipv4Addr, SocketAddr); 2],
+    },
     PortPreservingEgress {
         ip: Ipv4Addr,
         server: SocketAddr,
@@ -409,7 +412,9 @@ impl UdpPunchHint {
     pub(crate) fn preserves_port(self) -> bool {
         matches!(
             self,
-            Self::PortPreserving | Self::PortPreservingEgress { .. }
+            Self::PortPreserving
+                | Self::PortPreservingPair { .. }
+                | Self::PortPreservingEgress { .. }
         )
     }
 }
@@ -636,6 +641,19 @@ impl StunNatTypeDetectResult {
             return None;
         }
         if all_preserved && by_egress.len() >= 2 {
+            // Use two independently observed egresses, not addresses inferred
+            // from their prefixes. Keep the choice stable across reply ordering.
+            let mut observations = by_egress
+                .iter()
+                .flat_map(|(&ip, mappings)| mappings.iter().map(move |&(_, server)| (ip, server)));
+            let first = observations.next()?;
+            if let Some(second) =
+                observations.find(|&(ip, server)| ip != first.0 && server.ip() != first.1.ip())
+            {
+                return Some(UdpPunchHint::PortPreservingPair {
+                    observations: [first, second],
+                });
+            }
             return Some(UdpPunchHint::PortPreserving);
         }
         // Conflicting ports on one egress invalidate the port-preservation hint.
@@ -680,7 +698,7 @@ impl StunNatTypeDetectResult {
             return known.iter().any(IpAddr::is_ipv4);
         }
         let expected_to_preserve = match self.udp_punch_hint() {
-            Some(UdpPunchHint::PortPreserving) => true,
+            Some(UdpPunchHint::PortPreserving | UdpPunchHint::PortPreservingPair { .. }) => true,
             Some(UdpPunchHint::PortPreservingEgress { ip, .. }) => ip == *mapped.ip(),
             _ => false,
         };
@@ -1198,7 +1216,12 @@ mod tests {
         let second = ("192.0.2.2:3478", "203.0.113.2:45000");
         assert_eq!(
             udp_mapping_samples(&[first, second]).udp_punch_hint(),
-            Some(UdpPunchHint::PortPreserving)
+            Some(UdpPunchHint::PortPreservingPair {
+                observations: [
+                    ("203.0.113.1".parse().unwrap(), first.0.parse().unwrap()),
+                    ("203.0.113.2".parse().unwrap(), second.0.parse().unwrap()),
+                ]
+            })
         );
         assert_eq!(udp_mapping_samples(&[first]).udp_punch_hint(), None);
         assert_eq!(

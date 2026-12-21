@@ -70,6 +70,7 @@ runs:
       with:
         token: ${{ inputs.token }}
         build-filter: ${{ inputs.pnpm-build-filter }}
+        protoc-ready: 'true'
 
     - name: Install GUI dependencies (Linux)
       if: ${{ inputs.gui == 'true' && runner.os == 'Linux' }}

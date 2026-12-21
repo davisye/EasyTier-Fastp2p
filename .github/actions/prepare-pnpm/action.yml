@@ -10,11 +10,20 @@ inputs:
     description: 'The filter argument for pnpm build (e.g. ./easytier-web/*)'
     required: false
     default: ''
+  protoc-ready:
+    description: 'Use the protoc already installed and checked by prepare-build'
+    default: 'false'
 
 runs:
   using: "composite"
   steps:
+    - name: Install pinned macOS Rust WASM target
+      if: ${{ runner.os == 'macOS' }}
+      shell: bash
+      run: rustup toolchain install 1.95 --profile minimal --target wasm32-unknown-unknown --no-self-update
+
     - uses: actions-rust-lang/setup-rust-toolchain@v1
+      if: ${{ runner.os != 'macOS' }}
       with:
         toolchain: 1.95
         target: wasm32-unknown-unknown
@@ -26,6 +35,7 @@ runs:
         tool: wasm-pack
 
     - uses: arduino/setup-protoc@v3
+      if: ${{ inputs.protoc-ready != 'true' }}
       with:
         version: '35.1'
         repo-token: ${{ inputs.token }}

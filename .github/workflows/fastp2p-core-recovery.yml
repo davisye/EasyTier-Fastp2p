@@ -1,0 +1,125 @@
+name: FastP2P 2.0.227-r1 Core recovery
+'on':
+  push:
+    branches:
+    - ci/fastp2p-2.0.227-r1-recover-linux-ppc64le-v2
+permissions:
+  actions: read
+  contents: read
+env:
+  SOURCE_SHA: 7646a1c98df193deb121d743cddc0ad8af399803
+  CARGO_TERM_COLOR: always
+defaults:
+  run:
+    shell: bash
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - TARGET: powerpc64le-unknown-linux-musl
+          OS: ubuntu-24.04
+          ARTIFACT_NAME: linux-ppc64le
+    runs-on: ${{ matrix.OS }}
+    env:
+      NAME: easytier
+      TARGET: ${{ matrix.TARGET }}
+      OS: ${{ matrix.OS }}
+    steps:
+    - uses: actions/checkout@v5
+      with:
+        ref: ${{ env.SOURCE_SHA }}
+    - name: Verify release revision
+      run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+    - name: Set current ref as env variable
+      run: 'echo "GIT_DESC=$(git log -1 --format=%cd.%h --date=format:%Y-%m-%d_%H:%M:%S)" >> $GITHUB_ENV
+
+        '
+    - name: Download web artifact
+      uses: actions/download-artifact@v5
+      with:
+        name: easytier-web-dashboard
+        path: easytier-web/frontend/dist/
+        run-id: 51020912099
+        github-token: ${{ github.token }}
+    - name: Prepare build environment
+      uses: ./.github/actions/prepare-build
+      with:
+        target: ${{ matrix.TARGET }}
+        gui: false
+        pnpm: false
+        token: ${{ secrets.GITHUB_TOKEN }}
+    - uses: Swatinem/rust-cache@v2
+      with:
+        prefix-key: ''
+        shared-key: core-release-${{ matrix.TARGET }}
+        cache-targets: 'true'
+    - uses: mlugg/setup-zig@v2
+      if: ${{ contains(matrix.OS, 'ubuntu') }}
+      with:
+        version: 0.16.0
+        use-cache: true
+    - name: Install verified cargo-zigbuild 0.23.2
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: 'archive="$RUNNER_TEMP/cargo-zigbuild-0.23.2.tar.xz"
+
+        gh api -H ''Accept: application/octet-stream'' repos/rust-cross/cargo-zigbuild/releases/assets/527552954
+        > "$archive"
+
+        printf ''%s  %s
+
+        '' ''505f028a380f16dab50213307d5deb809845633a8a8d4ca2a0df6dd70554c47d'' "$archive" | sha256sum --strict
+        -c
+
+        mkdir -p "$RUNNER_TEMP/zigbuild"
+
+        tar -xJf "$archive" -C "$RUNNER_TEMP/zigbuild"
+
+        mapfile -t binaries < <(find "$RUNNER_TEMP/zigbuild" -type f -name cargo-zigbuild)
+
+        test "${#binaries[@]}" = 1
+
+        install -m 0755 "${binaries[0]}" "$HOME/.cargo/bin/cargo-zigbuild"
+
+        cargo zigbuild --help > /dev/null
+
+        '
+    - name: Build
+      if: ${{ !contains(matrix.TARGET, 'mips') }}
+      run: "if [[ \"$TARGET\" == *windows* ]]; then\n  SUFFIX=.exe\nelse\n  SUFFIX=\"\"\nfi\n\nif [[ \"$TARGET\"\
+        \ =~ (x86_64-unknown-linux-musl|aarch64-unknown-linux-musl|windows|darwin) ]]; then\n  BUILD=build\nelse\n\
+        \  BUILD=zigbuild\nfi\n\nif [[ \"$TARGET\" =~ ^(riscv64|loongarch64|aarch64|powerpc64le).*$ || \"$TARGET\"\
+        \ =~ (freebsd|windows) ]]; then\n  FEATURES=\"mimalloc\"\nelse\n  FEATURES=\"jemalloc\"\nfi\n\ncargo $BUILD\
+        \ --release --target $TARGET --package=easytier-web --features=embed\nmv ./target/$TARGET/release/easytier-web\"\
+        $SUFFIX\" ./target/$TARGET/release/easytier-web-embed\"$SUFFIX\"\n\ncargo $BUILD --release --target $TARGET\
+        \ --features=$FEATURES\n"
+    - name: Build (MIPS)
+      if: ${{ contains(matrix.TARGET, 'mips') }}
+      env:
+        RUSTC_BOOTSTRAP: 1
+      run: 'cargo build -r --target $TARGET -Z build-std=std,panic_abort --package=easytier --features=jemalloc
+
+        '
+    - name: Compress
+      run: "mkdir -p ./artifacts/objects/\n\n# windows is the only OS using a different convention for executable\
+        \ file name\nif [[ $OS =~ ^windows.*$ ]]; then\n    SUFFIX=.exe\n    case $TARGET in\n        x86_64*) \
+        \ ARCH_DIR=x86_64 ;;\n        i686*)    ARCH_DIR=i686 ;;\n        aarch64*) ARCH_DIR=arm64 ;;\n    esac\n\
+        \    if [[ -n \"$ARCH_DIR\" ]]; then\n        find \"easytier/third_party/${ARCH_DIR}\" -maxdepth 1 -type\
+        \ f \\( -name \"*.dll\" -o -name \"*.sys\" \\) -exec cp {} ./artifacts/objects/ \\;\n    fi\nfi\n\nif [[\
+        \ $GITHUB_REF_TYPE =~ ^tag$ ]]; then\n  TAG=$GITHUB_REF_NAME\nelse\n  TAG=$GITHUB_SHA\nfi\n\nif [[ $OS =~\
+        \ ^ubuntu.*$ && ! $TARGET =~ (loongarch|freebsd) ]]; then\n  HOST_ARCH=$(uname -m)\n  case $HOST_ARCH in\n\
+        \    x86_64)  UPX_ARCH=\"amd64\" ;;\n    aarch64) UPX_ARCH=\"arm64\" ;;\n    *)       UPX_ARCH=\"amd64\"\
+        \ ;;\n  esac\n\n  UPX_VERSION=4.2.4\n  UPX_PKG=\"upx-${UPX_VERSION}-${UPX_ARCH}_linux\"\n  curl -L \"https://github.com/upx/upx/releases/download/v${UPX_VERSION}/${UPX_PKG}.tar.xz\"\
+        \ -s | tar xJvf -\n  cp \"${UPX_PKG}/upx\" .\n  UPX_BIN=./upx\nfi\n\nfor BIN in ./target/$TARGET/release/easytier-{core,cli,web,web-embed}\"\
+        $SUFFIX\"; do\n  if [[ -f \"$BIN\" ]]; then\n    if [[ -n \"$UPX_BIN\" ]]; then\n      $UPX_BIN --lzma --best\
+        \ \"$BIN\" || true\n    fi\n\n    mv \"$BIN\" ./artifacts/objects/\n  fi\ndone\n\nmv ./artifacts/objects/*\
+        \ ./artifacts/\nrm -rf ./artifacts/objects/\n"
+    - name: Archive artifact
+      uses: actions/upload-artifact@v5
+      with:
+        name: easytier-${{ matrix.ARTIFACT_NAME }}
+        path: './artifacts/*
+
+          '

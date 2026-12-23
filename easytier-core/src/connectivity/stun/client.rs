@@ -686,8 +686,19 @@ impl StunNatTypeDetectResult {
                 });
             }
         }
+        // Symmetric NAT detection already binds a second socket. Reuse that
+        // measurement for block corroboration on its observed egress only.
+        let extra = self.extra_bind_test.as_ref().and_then(|response| {
+            let (SocketAddr::V4(server), Some(SocketAddr::V4(mapped))) =
+                (response.stun_server_addr, response.mapped_socket_addr)
+            else {
+                return None;
+            };
+            Some((*mapped.ip(), (mapped.port(), SocketAddr::V4(server))))
+        });
         by_egress.iter().find_map(|(&ip, mappings)| {
-            let servers = udp_observers_in_separated_blocks(mappings)?;
+            let extra = extra.filter(|sample| sample.0 == ip).map(|sample| sample.1);
+            let servers = udp_observers_in_separated_blocks(mappings, extra)?;
             Some(UdpPunchHint::SeparatedMappings { ip, servers })
         })
     }
@@ -738,17 +749,19 @@ impl StunNatTypeDetectResult {
 
 fn udp_observers_in_separated_blocks(
     mappings: &BTreeSet<(u16, SocketAddr)>,
+    extra: Option<(u16, SocketAddr)>,
 ) -> Option<[SocketAddr; 2]> {
     const BLOCK_SIZE: u16 = 1024;
     const MIN_GAP: u16 = BLOCK_SIZE / 2;
-    if mappings.len() < 4 {
+    if mappings.len() + usize::from(extra.is_some()) < 4 {
         return None;
     }
 
     // Require independent observations of distinct ports in each block. The
     // gap excludes samples that merely straddle a boundary. These blocks only
     // help select observers for fresh STUN measurements.
-    let samples: Vec<_> = mappings.iter().copied().collect();
+    let mut samples: Vec<_> = mappings.iter().copied().chain(extra).collect();
+    samples.sort_unstable();
     let mut blocks = samples
         .chunk_by(|a, b| a.0 / BLOCK_SIZE == b.0 / BLOCK_SIZE)
         .filter(|block| {
@@ -1401,5 +1414,33 @@ mod tests {
             .udp_punch_hint(),
             None,
         );
+    }
+
+    #[test]
+    fn separated_udp_blocks_can_use_the_existing_extra_bind() {
+        let samples = [
+            ("192.0.2.1:3478", "203.0.113.1:4110"),
+            ("192.0.2.2:3478", "203.0.113.1:4140"),
+            ("192.0.2.3:3478", "203.0.113.1:5200"),
+        ];
+        let mut result = udp_mapping_samples(&samples);
+        assert_eq!(result.nat_type(), NatType::Symmetric);
+        assert_eq!(result.udp_punch_hint(), None);
+
+        let mut extra = result.stun_resps[0].clone();
+        extra.local_addr.set_port(45001);
+        extra.mapped_socket_addr = Some("203.0.113.1:5220".parse().unwrap());
+        result.extra_bind_test = Some(extra.clone());
+        assert_eq!(
+            result.udp_punch_hint(),
+            Some(UdpPunchHint::SeparatedMappings {
+                ip: "203.0.113.1".parse().unwrap(),
+                servers: [samples[0].0.parse().unwrap(), samples[2].0.parse().unwrap()],
+            }),
+        );
+
+        extra.mapped_socket_addr = Some("203.0.113.2:5220".parse().unwrap());
+        result.extra_bind_test = Some(extra);
+        assert_eq!(result.udp_punch_hint(), None);
     }
 }

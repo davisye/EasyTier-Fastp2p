@@ -1,0 +1,54 @@
+name: FastP2P 2.0.233 Magisk packaging recovery
+permissions:
+  actions: read
+  contents: read
+env:
+  SOURCE_SHA: c13c3cb64f195217ffb00a92c713e04b1bd5c21c
+jobs:
+  magisk:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v5
+      with:
+        ref: ${{ env.SOURCE_SHA }}
+    - name: Verify source revision
+      run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+    - uses: actions/download-artifact@v5
+      with:
+        github-token: ${{ github.token }}
+        run-id: 51348734019
+        name: easytier-linux-aarch64
+        path: downloaded-binaries/
+    - uses: actions/download-artifact@v5
+      with:
+        github-token: ${{ github.token }}
+        run-id: 51348734019
+        name: easytier-web-dashboard
+        path: downloaded-webui/
+    - name: Prepare Magisk module
+      run: 'module_dir=./easytier-contrib/easytier-magisk
+
+        mkdir -p "$module_dir/webroot"
+
+        cp downloaded-binaries/easytier-{core,cli,web} "$module_dir/"
+
+        cp -R downloaded-webui/config-generator/. "$module_dir/webroot/"
+
+        test -f "$module_dir/webroot/index.html"
+
+        '
+    - uses: actions/upload-artifact@v5
+      with:
+        name: Easytier-Magisk
+        path: './easytier-contrib/easytier-magisk
+
+          !./easytier-contrib/easytier-magisk/build.sh
+
+          !./easytier-contrib/easytier-magisk/magisk_update.json
+
+          '
+        if-no-files-found: error
+'on':
+  push:
+    branches:
+    - ci/fastp2p-2.0.233-magisk

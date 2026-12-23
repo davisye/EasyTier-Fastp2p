@@ -686,7 +686,10 @@ impl StunNatTypeDetectResult {
                 });
             }
         }
-        None
+        by_egress.iter().find_map(|(&ip, mappings)| {
+            let servers = udp_observers_in_separated_blocks(mappings)?;
+            Some(UdpPunchHint::SeparatedMappings { ip, servers })
+        })
     }
 
     fn udp_mapping_changed(&self, local_port: u16, mapped: SocketAddr) -> bool {
@@ -731,6 +734,36 @@ impl StunNatTypeDetectResult {
             .filter(|response| response.mapped_socket_addr.is_some())
             .count()
     }
+}
+
+fn udp_observers_in_separated_blocks(
+    mappings: &BTreeSet<(u16, SocketAddr)>,
+) -> Option<[SocketAddr; 2]> {
+    const BLOCK_SIZE: u16 = 1024;
+    const MIN_GAP: u16 = BLOCK_SIZE / 2;
+    if mappings.len() < 4 {
+        return None;
+    }
+
+    // Require independent observations of distinct ports in each block. The
+    // gap excludes samples that merely straddle a boundary. These blocks only
+    // help select observers for fresh STUN measurements.
+    let samples: Vec<_> = mappings.iter().copied().collect();
+    let mut blocks = samples
+        .chunk_by(|a, b| a.0 / BLOCK_SIZE == b.0 / BLOCK_SIZE)
+        .filter(|block| {
+            let (port, server) = block[0];
+            block[block.len() - 1].0 != port
+                && block.iter().any(|sample| sample.1.ip() != server.ip())
+        });
+    let first_block = blocks.next()?;
+    let first_server = first_block[0].1;
+    let last_port = first_block.last()?.0;
+    let second_block = blocks.find(|block| block[0].0 - last_port >= MIN_GAP)?;
+    let (_, second_server) = second_block
+        .iter()
+        .find(|sample| sample.1.ip() != first_server.ip())?;
+    Some([first_server, *second_server])
 }
 
 pub struct UdpNatTypeDetector<R, D: ?Sized> {
@@ -1324,6 +1357,49 @@ mod tests {
         assert_eq!(
             udp_mapping_samples(&[low, (high.0, "203.0.113.1:13025")]).udp_punch_hint(),
             None
+        );
+    }
+
+    #[test]
+    fn separated_udp_blocks_require_independent_observations_on_one_egress() {
+        let low = [
+            ("192.0.2.1:3478", "203.0.113.1:4110"),
+            ("192.0.2.2:3478", "203.0.113.1:4140"),
+        ];
+        let high = [
+            ("192.0.2.1:3478", "203.0.113.1:5200"),
+            ("192.0.2.3:3478", "203.0.113.1:5220"),
+        ];
+        assert_eq!(
+            udp_mapping_samples(&[high[1], low[1], high[0], low[0]]).udp_punch_hint(),
+            Some(UdpPunchHint::SeparatedMappings {
+                ip: "203.0.113.1".parse().unwrap(),
+                servers: [low[0].0.parse().unwrap(), high[1].0.parse().unwrap()],
+            }),
+        );
+        assert_eq!(
+            udp_mapping_samples(&[low[0], low[1], high[0]]).udp_punch_hint(),
+            None,
+        );
+        assert_eq!(
+            udp_mapping_samples(&[low[0], low[1], high[0], ("192.0.2.1:3479", high[1].1),])
+                .udp_punch_hint(),
+            None,
+        );
+        assert_eq!(
+            udp_mapping_samples(&[low[0], low[1], high[0], (high[1].0, "203.0.113.2:5220")])
+                .udp_punch_hint(),
+            None,
+        );
+        assert_eq!(
+            udp_mapping_samples(&[
+                (low[0].0, "203.0.113.1:5118"),
+                (low[1].0, "203.0.113.1:5119"),
+                (high[0].0, "203.0.113.1:5120"),
+                (high[1].0, "203.0.113.1:5121"),
+            ])
+            .udp_punch_hint(),
+            None,
         );
     }
 }

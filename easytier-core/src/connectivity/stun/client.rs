@@ -1427,10 +1427,10 @@ mod tests {
         assert_eq!(result.nat_type(), NatType::Symmetric);
         assert_eq!(result.udp_punch_hint(), None);
 
-        let mut extra = result.stun_resps[0].clone();
+        let mut extra = result.stun_resps[0];
         extra.local_addr.set_port(45001);
         extra.mapped_socket_addr = Some("203.0.113.1:5220".parse().unwrap());
-        result.extra_bind_test = Some(extra.clone());
+        result.extra_bind_test = Some(extra);
         assert_eq!(
             result.udp_punch_hint(),
             Some(UdpPunchHint::SeparatedMappings {

@@ -1,0 +1,127 @@
+name: FastP2P 2.0.233 Intel GUI recovery
+'on':
+  push:
+    branches:
+    - ci/fastp2p-2.0.233-intel-gui
+permissions:
+  contents: read
+env:
+  SOURCE_SHA: c13c3cb64f195217ffb00a92c713e04b1bd5c21c
+  CARGO_TERM_COLOR: always
+defaults:
+  run:
+    shell: bash
+jobs:
+  build-gui:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+        - TARGET: x86_64-apple-darwin
+          OS: macos-26-intel
+          GUI_TARGET: x86_64-apple-darwin
+          ARTIFACT_NAME: macos-x86_64
+    runs-on: ${{ matrix.OS }}
+    env:
+      NAME: easytier
+      TARGET: ${{ matrix.TARGET }}
+      OS: ${{ matrix.OS }}
+      GUI_TARGET: ${{ matrix.GUI_TARGET }}
+    steps:
+    - uses: actions/checkout@v5
+      with:
+        ref: ${{ env.SOURCE_SHA }}
+    - name: Verify release revision
+      run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+    - name: Set current ref as env variable
+      run: 'echo "GIT_DESC=$(git log -1 --format=%cd.%h --date=format:%Y-%m-%d_%H:%M:%S)" >> $GITHUB_ENV
+
+        '
+    - name: Prepare build environment
+      uses: ./.github/actions/prepare-build
+      with:
+        target: ${{ matrix.TARGET }}
+        gui: true
+        pnpm: true
+        pnpm-build-filter: easytier-gui...
+        token: ${{ secrets.GITHUB_TOKEN }}
+    - uses: Swatinem/rust-cache@v2
+      with:
+        prefix-key: ''
+        shared-key: gui-release-${{ matrix.GUI_TARGET }}
+        cache-targets: 'true'
+    - name: copy correct DLLs
+      if: ${{ contains(matrix.GUI_TARGET, 'windows') }}
+      run: "case $TARGET in\n    x86_64*)  ARCH_DIR=x86_64 ;;\n    i686*)    ARCH_DIR=i686 ;;\n    aarch64*) ARCH_DIR=arm64\
+        \ ;;\nesac\nif [[ -n \"$ARCH_DIR\" ]]; then\n    find \"./easytier/third_party/${ARCH_DIR}\" -maxdepth 1\
+        \ -type f \\( -name \"*.dll\" -o -name \"*.sys\" \\) -exec cp {} ./easytier-gui/src-tauri/ \\;\nfi\n"
+    - name: Determine macOS signing mode
+      id: macos_signing
+      if: ${{ contains(matrix.GUI_TARGET, 'darwin') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name
+        == github.repository) }}
+      env:
+        APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+        APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        APPLE_ID: ${{ secrets.APPLE_ID }}
+        APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+        APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      run: "missing=()\nfor name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID\
+        \ APPLE_PASSWORD APPLE_TEAM_ID; do\n  if [[ -z \"${!name}\" ]]; then\n    missing+=(\"$name\")\n  fi\ndone\n\
+        if (( ${#missing[@]} == 0 )); then\n  echo 'notarize=true' >> \"$GITHUB_OUTPUT\"\nelif [[ \"$GITHUB_REPOSITORY\"\
+        \ == \"EasyTier/EasyTier\" ]] || (( ${#missing[@]} < 6 )); then\n  printf 'Missing macOS signing secret(s):\
+        \ %s\\n' \"${missing[*]}\" >&2\n  exit 1\nelse\n  echo 'notarize=false' >> \"$GITHUB_OUTPUT\"\n  echo '::notice::Using\
+        \ ad-hoc macOS signing because this fork has no Apple Developer credentials.'\nfi\n"
+    - name: Build GUI
+      if: ${{ matrix.GUI_TARGET != '' && steps.macos_signing.outputs.notarize != 'true' }}
+      uses: tauri-apps/tauri-action@v0
+      env:
+        APPLE_SIGNING_IDENTITY: ${{ contains(matrix.GUI_TARGET, 'darwin') && '-' || '' }}
+      with:
+        projectPath: ./easytier-gui
+        args: --verbose --target ${{ matrix.GUI_TARGET }}
+    - name: Build GUI (signed and notarized)
+      if: steps.macos_signing.outputs.notarize == 'true'
+      timeout-minutes: 60
+      uses: tauri-apps/tauri-action@v0
+      env:
+        APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+        APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        APPLE_ID: ${{ secrets.APPLE_ID }}
+        APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+        APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      with:
+        projectPath: ./easytier-gui
+        args: --verbose --target ${{ matrix.GUI_TARGET }}
+    - name: Notarize and staple macOS DMG
+      if: steps.macos_signing.outputs.notarize == 'true'
+      timeout-minutes: 45
+      env:
+        APPLE_ID: ${{ secrets.APPLE_ID }}
+        APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+        APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      run: "set -euo pipefail\n\ndmg_dir=\"./target/$GUI_TARGET/release/bundle/dmg\"\nif [[ ! -d \"$dmg_dir\" ]];\
+        \ then\n  printf 'macOS DMG directory not found: %s\\n' \"$dmg_dir\" >&2\n  exit 1\nfi\n\ndmgs=()\nwhile\
+        \ IFS= read -r dmg; do\n  dmgs+=(\"$dmg\")\ndone < <(find \"$dmg_dir\" -maxdepth 1 -type f -name \"*.dmg\"\
+        \ | sort)\nif (( ${#dmgs[@]} == 0 )); then\n  printf 'No macOS DMG found in %s\\n' \"$dmg_dir\" >&2\n  exit\
+        \ 1\nfi\n\nfor dmg in \"${dmgs[@]}\"; do\n  printf 'Verifying signed DMG: %s\\n' \"$dmg\"\n  codesign --verify\
+        \ --verbose=4 \"$dmg\"\n  codesign -dv --verbose=4 \"$dmg\"\n\n  printf 'Notarizing DMG: %s\\n' \"$dmg\"\
+        \n  xcrun notarytool submit \"$dmg\" \\\n    --apple-id \"$APPLE_ID\" \\\n    --password \"$APPLE_PASSWORD\"\
+        \ \\\n    --team-id \"$APPLE_TEAM_ID\" \\\n    --wait \\\n    --timeout 40m\n\n  printf 'Stapling DMG: %s\\\
+        n' \"$dmg\"\n  xcrun stapler staple \"$dmg\"\n  xcrun stapler validate \"$dmg\"\ndone\n"
+    - name: Collect artifact
+      run: "mkdir -p ./artifacts/objects/\n\nif [[ $GITHUB_REF_TYPE =~ ^tag$ ]]; then\n  TAG=$GITHUB_REF_NAME\n\
+        else\n  TAG=$GITHUB_SHA\nfi\n\n# copy gui bundle, gui is built without specific target\nif [[ $GUI_TARGET\
+        \ =~ windows ]]; then\n    mv ./target/$GUI_TARGET/release/bundle/nsis/*.exe ./artifacts/objects/\nelif\
+        \ [[ $GUI_TARGET =~ darwin ]]; then\n    mv ./target/$GUI_TARGET/release/bundle/dmg/*.dmg ./artifacts/objects/\n\
+        elif [[ $GUI_TARGET =~ linux ]]; then\n    mv ./target/$GUI_TARGET/release/bundle/deb/*.deb ./artifacts/objects/\n\
+        \    mv ./target/$GUI_TARGET/release/bundle/rpm/*.rpm ./artifacts/objects/\n    mv ./target/$GUI_TARGET/release/bundle/appimage/*.AppImage\
+        \ ./artifacts/objects/\nfi\n\nmv ./artifacts/objects/* ./artifacts/\nrm -rf ./artifacts/objects/\n"
+    - name: Archive artifact
+      uses: actions/upload-artifact@v5
+      with:
+        name: easytier-gui-${{ matrix.ARTIFACT_NAME }}
+        path: './artifacts/*
+
+          '

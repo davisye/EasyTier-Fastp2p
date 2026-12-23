@@ -1,0 +1,121 @@
+name: FastP2P 2.0.233 Intel Core and Magisk recovery
+
+on:
+  push:
+    branches: [ci/fastp2p-2.0.233-intel-core]
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  SOURCE_SHA: c13c3cb64f195217ffb00a92c713e04b1bd5c21c
+
+jobs:
+  arm-core:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - work: core
+            runner: macos-26-intel
+          - work: embedded-web
+            runner: macos-26-intel
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Identify release source
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          echo "GIT_DESC=$(git log -1 --format=%cd.%h --date=format:%Y-%m-%d_%H:%M:%S)" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v5
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51348734019
+          name: easytier-web-dashboard
+          path: easytier-web/frontend/dist/
+      - uses: ./.github/actions/prepare-build
+        with:
+          target: ${{ env.TARGET }}
+          gui: false
+          pnpm: false
+          token: ${{ github.token }}
+      - name: Build Intel Core and Web
+        if: matrix.work == 'core'
+        run: |
+          cargo build --locked --release --target "$TARGET" --features jemalloc
+          mkdir artifacts
+          for name in easytier-core easytier-cli easytier-web; do
+            install -m 0755 "target/$TARGET/release/$name" artifacts/
+          done
+      - name: Build embedded Web
+        if: matrix.work == 'embedded-web'
+        run: |
+          cargo build --locked --release --target "$TARGET" --package easytier-web --features embed
+          mkdir artifacts
+          install -m 0755 "target/$TARGET/release/easytier-web" artifacts/easytier-web-embed
+      - uses: actions/upload-artifact@v5
+        with:
+          name: macos-intel-part-${{ matrix.work }}
+          path: artifacts/
+          if-no-files-found: error
+
+  assemble:
+    needs: arm-core
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: macos-intel-part-*
+          path: artifacts/
+          merge-multiple: true
+      - name: Verify architecture
+        run: |
+          for name in easytier-core easytier-cli easytier-web easytier-web-embed; do
+            file -b "artifacts/$name" | grep -E '^Mach-O.*x86_64'
+          done
+      - uses: actions/upload-artifact@v5
+        with:
+          name: easytier-macos-x86_64
+          path: artifacts/
+          if-no-files-found: error
+
+  magisk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Verify source revision
+        run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+      - uses: actions/download-artifact@v5
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51348734019
+          name: easytier-linux-aarch64
+          path: downloaded-binaries/
+      - uses: actions/download-artifact@v5
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51348734019
+          name: easytier-web-dashboard
+          path: downloaded-webui/
+      - name: Prepare Magisk module
+        run: |
+          module_dir=./easytier-contrib/easytier-magisk
+          mkdir -p "$module_dir/webroot"
+          cp downloaded-binaries/easytier-{core,cli,web} "$module_dir/"
+          cp -R downloaded-webui/config-generator/. "$module_dir/webroot/"
+          test -f "$module_dir/webroot/index.html"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: Easytier-Magisk
+          path: |
+            ./easytier-contrib/easytier-magisk
+            !./easytier-contrib/easytier-magisk/build.sh
+            !./easytier-contrib/easytier-magisk/magisk_update.json
+          if-no-files-found: error

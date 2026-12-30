@@ -559,32 +559,25 @@ where
 
     async fn get_tcp_port_mapping(&self, local_port: u16) -> anyhow::Result<SocketAddr> {
         self.start_stun_routine();
-        let mut servers = self
+        let cached = self
             .tcp_nat_test_result
             .read()
             .unwrap()
-            .clone()
+            .as_ref()
             .map(|result| result.collect_available_stun_server())
             .unwrap_or_default();
-        if servers.is_empty() {
-            let mut resolver = HostResolverIter::new(
-                self.dns.clone(),
-                self.tcp_socket_context
-                    .clone()
-                    .with_ip_version(IpVersion::V4),
-                self.tcp_stun_servers.read().unwrap().clone(),
-                2,
-                false,
-            );
-            while let Some(addr) = resolver.next().await {
-                servers.push(addr);
-                if servers.len() >= 2 {
-                    break;
-                }
-            }
-        }
+        let configured = HostResolverIter::new(
+            self.dns.clone(),
+            self.tcp_socket_context
+                .clone()
+                .with_ip_version(IpVersion::V4),
+            self.tcp_stun_servers.read().unwrap().clone(),
+            2,
+            false,
+        );
+        let mut servers = MappingObservers::new(cached, configured);
 
-        for server in servers {
+        while let Some(server) = servers.next().await {
             match tcp_bind_request(
                 self.runtime.clone(),
                 self.tcp_socket_context.clone(),
@@ -644,7 +637,7 @@ where
         socket: Arc<<R as VirtualUdpSocketFactory>::Socket>,
     ) -> anyhow::Result<SocketAddr> {
         self.start_stun_routine();
-        let (revision, mut servers) = {
+        let (revision, cached) = {
             let cache = self.udp_nat.read().unwrap();
             let servers = cache
                 .result
@@ -653,25 +646,18 @@ where
                 .unwrap_or_default();
             (cache.revision, servers)
         };
-        if servers.is_empty() {
-            let mut resolver = HostResolverIter::new(
-                self.dns.clone(),
-                self.udp_socket_context
-                    .clone()
-                    .with_ip_version(IpVersion::V4),
-                self.stun_servers.read().unwrap().clone(),
-                2,
-                false,
-            );
-            while let Some(addr) = resolver.next().await {
-                servers.push(addr);
-                if servers.len() >= 2 {
-                    break;
-                }
-            }
-        }
+        let configured = HostResolverIter::new(
+            self.dns.clone(),
+            self.udp_socket_context
+                .clone()
+                .with_ip_version(IpVersion::V4),
+            self.stun_servers.read().unwrap().clone(),
+            2,
+            false,
+        );
+        let mut servers = MappingObservers::new(cached, configured);
 
-        for server in servers {
+        while let Some(server) = servers.next().await {
             match udp_bind_request(socket.clone(), server).await {
                 Ok(response) => {
                     if let Some(mapped_addr) = response.mapped_socket_addr {
@@ -683,6 +669,41 @@ where
             }
         }
         anyhow::bail!("no UDP STUN mapping found")
+    }
+}
+
+struct MappingObservers<D: ?Sized> {
+    cached: std::vec::IntoIter<SocketAddr>,
+    configured: HostResolverIter<D>,
+    attempted: BTreeSet<SocketAddr>,
+    remaining_fallback: usize,
+}
+
+impl<D: StunDnsRuntime + ?Sized> MappingObservers<D> {
+    fn new(cached: Vec<SocketAddr>, configured: HostResolverIter<D>) -> Self {
+        Self {
+            cached: cached.into_iter(),
+            configured,
+            attempted: BTreeSet::new(),
+            remaining_fallback: 2,
+        }
+    }
+
+    async fn next(&mut self) -> Option<SocketAddr> {
+        // Resolve configured observers only after the caller exhausts the cache.
+        for server in self.cached.by_ref() {
+            if self.attempted.insert(server) {
+                return Some(server);
+            }
+        }
+        while self.remaining_fallback > 0 {
+            let server = self.configured.next().await?;
+            if self.attempted.insert(server) {
+                self.remaining_fallback -= 1;
+                return Some(server);
+            }
+        }
+        None
     }
 }
 
@@ -871,6 +892,35 @@ mod tests {
         assert_eq!(&sampled[..2], &["a", "b"]);
         assert_eq!(sampled.len(), 3);
         assert!(matches!(sampled[2].as_str(), "c" | "d"));
+    }
+
+    #[tokio::test]
+    async fn mapping_observers_retry_distinct_configured_ports_after_the_cache() {
+        let cached = "192.0.2.1:3478".parse().unwrap();
+        let configured = HostResolverIter::new(
+            Arc::new(MockDns),
+            SocketContext::default(),
+            [
+                "observer.test:3478",
+                "observer.test:5349",
+                "192.0.2.1:5349",
+                "192.0.2.2:443",
+                "192.0.2.3:3478",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            2,
+            false,
+        );
+        let mut servers = MappingObservers::new(vec![cached, cached], configured);
+
+        assert_eq!(servers.next().await, Some(cached));
+        assert_eq!(
+            servers.next().await,
+            Some("192.0.2.1:5349".parse().unwrap())
+        );
+        assert_eq!(servers.next().await, Some("192.0.2.2:443".parse().unwrap()));
+        assert_eq!(servers.next().await, None);
     }
 
     #[test]

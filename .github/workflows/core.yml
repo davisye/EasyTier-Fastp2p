@@ -94,7 +94,7 @@ jobs:
             FEATURES: jemalloc
           - TARGET: aarch64-apple-darwin
             # cargo check can cross-compile ARM64 on the Intel macOS runner.
-            OS: macos-15-intel
+            OS: macos-26-intel
             FEATURES: jemalloc
           - TARGET: x86_64-pc-windows-msvc
             OS: windows-latest
@@ -192,7 +192,7 @@ jobs:
             BSD_VERSION: 13.2
 
           - TARGET: x86_64-apple-darwin
-            OS: macos-15-intel
+            OS: macos-26-intel
             ARTIFACT_NAME: macos-x86_64
           - TARGET: aarch64-apple-darwin
             OS: macos-26-intel
